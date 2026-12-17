@@ -1,0 +1,359 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AquaSentinel | Mission Control</title>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Custom font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background: #081522;
+        }
+
+        .panel {
+            background: #112438;
+            border: 1px solid #20394f;
+        }
+
+        .accent {
+            color: #35c9dc;
+        }
+
+        .camera-bg {
+            background:
+                radial-gradient(ellipse at center, #17445a 0%, #0b2538 55%, #071522 100%);
+        }
+    </style>
+</head>
+
+<body class="text-slate-200">
+
+<div class="flex min-h-screen">
+
+    <!-- SIDEBAR -->
+    <aside class="w-64 bg-[#0b1b2b] border-r border-slate-800 p-5 hidden md:block">
+
+        <div class="flex items-center gap-3 mb-10">
+            <div class="text-3xl accent">〰</div>
+            <div>
+                <h1 class="text-xl font-bold text-white">AquaSentinel</h1>
+                <p class="text-xs text-slate-400">Underwater Robotics</p>
+            </div>
+        </div>
+
+        <p class="text-xs text-slate-500 mb-4">MAIN MENU</p>
+
+        <nav class="space-y-2">
+            <a href="#" class="block p-3 rounded-lg bg-cyan-900/30 text-cyan-300">
+                ◈ Overview
+            </a>
+            <a href="#camera" class="block p-3 rounded-lg hover:bg-slate-800">
+                ▣ Live Camera
+            </a>
+            <a href="#detections" class="block p-3 rounded-lg hover:bg-slate-800">
+                ⌕ Object Detection
+            </a>
+            <a href="#history" class="block p-3 rounded-lg hover:bg-slate-800">
+                ◷ Detection History
+            </a>
+            <a href="#robot" class="block p-3 rounded-lg hover:bg-slate-800">
+                ◉ Robot Status
+            </a>
+        </nav>
+
+        <div class="mt-12 panel rounded-xl p-4">
+            <p class="text-xs text-slate-400">PROJECT</p>
+            <p class="font-semibold text-white mt-1">AquaSentinel</p>
+            <p class="text-xs text-cyan-400 mt-2">Prototype v1.0</p>
+        </div>
+    </aside>
+
+
+    <!-- MAIN CONTENT -->
+    <main class="flex-1 p-5 md:p-8 overflow-hidden">
+
+        <!-- HEADER -->
+        <header class="flex flex-wrap justify-between items-center gap-4 mb-8">
+
+            <div>
+                <p class="text-sm text-slate-400">UNDERWATER MONITORING SYSTEM</p>
+                <h2 class="text-2xl font-bold text-white mt-1">
+                    Mission Overview
+                </h2>
+            </div>
+
+            <div class="flex items-center gap-3">
+                <span class="text-xs bg-amber-500/10 text-amber-400 px-3 py-2 rounded-full">
+                    ● DEMO MODE
+                </span>
+                <span class="text-sm text-slate-400">AquaSentinel</span>
+            </div>
+
+        </header>
+
+
+        <!-- STATUS CARDS -->
+        <section class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+
+            <div class="panel rounded-xl p-5">
+                <p class="text-sm text-slate-400">Mission Status</p>
+                <h3 id="missionStatus" class="text-xl font-bold text-amber-400 mt-3">
+                    Standby
+                </h3>
+            </div>
+
+            <div class="panel rounded-xl p-5">
+                <p class="text-sm text-slate-400">Objects Detected</p>
+                <h3 class="text-2xl font-bold text-white mt-3" id="objectCount">
+                    0
+                </h3>
+            </div>
+
+            <div class="panel rounded-xl p-5">
+                <p class="text-sm text-slate-400">Robot Depth</p>
+                <h3 class="text-2xl font-bold accent mt-3">-- m</h3>
+            </div>
+
+            <div class="panel rounded-xl p-5">
+                <p class="text-sm text-slate-400">Battery Level</p>
+                <h3 class="text-2xl font-bold text-white mt-3">-- %</h3>
+            </div>
+
+        </section>
+
+
+        <!-- CAMERA AND DETECTION -->
+        <section class="grid grid-cols-1 xl:grid-cols-3 gap-5 mb-6">
+
+            <!-- CAMERA PANEL -->
+            <div id="camera" class="panel rounded-xl p-5 xl:col-span-2">
+
+                <div class="flex justify-between items-center mb-4">
+                    <div>
+                        <h3 class="font-semibold text-white">
+                            Live Underwater Camera
+                        </h3>
+                        <p class="text-xs text-slate-400 mt-1">
+                            Primary camera feed
+                        </p>
+                    </div>
+
+                    <span class="text-xs text-amber-400">
+                        ● NOT CONNECTED
+                    </span>
+                </div>
+
+                <div class="camera-bg rounded-xl h-72 flex flex-col justify-center items-center border border-slate-700">
+
+                    <div class="text-6xl text-cyan-400 mb-4">〰</div>
+
+                    <h3 class="text-white font-semibold text-lg">
+                        Camera Feed Placeholder
+                    </h3>
+
+                    <p class="text-slate-400 text-sm mt-2">
+                        Waiting for underwater camera connection...
+                    </p>
+
+                    <p class="text-xs text-slate-500 mt-4">
+                        CAMERA SOURCE: NOT AVAILABLE
+                    </p>
+
+                </div>
+
+                <div class="flex justify-between mt-4 text-xs text-slate-400">
+                    <span>VIDEO SOURCE: OFFLINE</span>
+                    <span>AI DETECTION: STANDBY</span>
+                </div>
+
+            </div>
+
+
+            <!-- DETECTION PANEL -->
+            <div id="detections" class="panel rounded-xl p-5">
+
+                <h3 class="font-semibold text-white">
+                    AI Detection Results
+                </h3>
+
+                <p class="text-xs text-slate-400 mt-1 mb-5">
+                    Object identification summary
+                </p>
+
+                <div class="space-y-4">
+
+                    <div class="bg-[#192f43] rounded-lg p-4">
+                        <p class="text-xs text-slate-400">Detected Objects</p>
+                        <h2 id="detectedName" class="text-lg font-semibold text-white mt-2">
+                            No detection
+                        </h2>
+                        <p id="confidence" class="text-sm accent mt-1">
+                            Confidence: --
+                        </p>
+                    </div>
+
+                    <div class="bg-[#192f43] rounded-lg p-4">
+                        <p class="text-xs text-slate-400">AI Model</p>
+                        <p class="text-white font-medium mt-2">YOLO</p>
+                        <p class="text-xs text-slate-400 mt-1">
+                            Model integration pending
+                        </p>
+                    </div>
+
+                    <div class="bg-[#192f43] rounded-lg p-4">
+                        <p class="text-xs text-slate-400">Detection Status</p>
+                        <p id="detectionStatus" class="text-amber-400 mt-2">
+                            Waiting for input
+                        </p>
+                    </div>
+
+                </div>
+            </div>
+
+        </section>
+
+
+        <!-- ROBOT TELEMETRY -->
+        <section id="robot" class="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-6">
+
+            <div class="panel rounded-xl p-5">
+
+                <h3 class="font-semibold text-white mb-5">
+                    Robot Telemetry
+                </h3>
+
+                <div class="space-y-4">
+
+                    <div class="flex justify-between">
+                        <span class="text-slate-400 text-sm">Connection</span>
+                        <span class="text-amber-400 text-sm">Not connected</span>
+                    </div>
+
+                    <div class="flex justify-between">
+                        <span class="text-slate-400 text-sm">Depth Sensor</span>
+                        <span class="text-slate-300 text-sm">Pending</span>
+                    </div>
+
+                    <div class="flex justify-between">
+                        <span class="text-slate-400 text-sm">IMU Status</span>
+                        <span class="text-slate-300 text-sm">Pending</span>
+                    </div>
+
+                    <div class="flex justify-between">
+                        <span class="text-slate-400 text-sm">Navigation</span>
+                        <span class="text-slate-300 text-sm">Standby</span>
+                    </div>
+
+                </div>
+            </div>
+
+
+            <!-- MISSION CONTROLS -->
+            <div class="panel rounded-xl p-5">
+
+                <h3 class="font-semibold text-white mb-5">
+                    Mission Control
+                </h3>
+
+                <p class="text-sm text-slate-400 mb-5">
+                    Control the underwater search mission.
+                </p>
+
+                <div class="flex flex-wrap gap-3">
+
+                    <button onclick="startMission()"
+                        class="bg-cyan-600 hover:bg-cyan-500 px-5 py-3 rounded-lg text-white text-sm">
+                        Start Mission
+                    </button>
+
+                    <button onclick="pauseMission()"
+                        class="bg-amber-600 hover:bg-amber-500 px-5 py-3 rounded-lg text-white text-sm">
+                        Pause
+                    </button>
+
+                    <button onclick="stopMission()"
+                        class="bg-red-600 hover:bg-red-500 px-5 py-3 rounded-lg text-white text-sm">
+                        Stop
+                    </button>
+
+                </div>
+
+                <p id="controlMessage" class="text-xs text-slate-400 mt-5">
+                    Mission controls are in demo mode.
+                </p>
+
+            </div>
+
+        </section>
+
+
+        <!-- DETECTION HISTORY -->
+        <section id="history" class="panel rounded-xl p-5">
+
+            <h3 class="font-semibold text-white">
+                Recent Detection History
+            </h3>
+
+            <p class="text-xs text-slate-400 mt-1 mb-5">
+                Recorded detection events
+            </p>
+
+            <div id="historyList" class="text-sm text-slate-400">
+                No detection events recorded.
+            </div>
+
+        </section>
+
+
+        <footer class="text-center text-xs text-slate-500 mt-8">
+            AquaSentinel | Autonomous Underwater Object Detection System
+            <br><br>
+            Frontend Prototype – Demo Data Only
+        </footer>
+
+    </main>
+</div>
+
+
+<!-- JAVASCRIPT -->
+<script>
+
+    function startMission() {
+        document.getElementById("missionStatus").innerText = "Running";
+        document.getElementById("missionStatus").className =
+            "text-xl font-bold text-green-400 mt-3";
+
+        document.getElementById("controlMessage").innerText =
+            "Demo mission started. No robot is connected.";
+    }
+
+    function pauseMission() {
+        document.getElementById("missionStatus").innerText = "Paused";
+        document.getElementById("missionStatus").className =
+            "text-xl font-bold text-amber-400 mt-3";
+
+        document.getElementById("controlMessage").innerText =
+            "Demo mission paused.";
+    }
+
+    function stopMission() {
+        document.getElementById("missionStatus").innerText = "Standby";
+        document.getElementById("missionStatus").className =
+            "text-xl font-bold text-amber-400 mt-3";
+
+        document.getElementById("controlMessage").innerText =
+            "Demo mission stopped.";
+    }
+
+</script>
+
+</body>
+</html>
