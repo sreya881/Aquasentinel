@@ -334,7 +334,12 @@ def test_history_empty_initially(client: TestClient):
 def test_history_records_detections_and_supports_pagination(
     client: TestClient, created_files: list[Path]
 ):
-    sample_path = sorted(SAMPLE_IMAGES_DIR.glob("*.jpg"))[0]
+    phone_sample = Path(
+        r"A:\AquaSentinel_Training\test\images\fadilah_Phone1400003_jpg.rf.43601b2d1c9b1ae64e405808040412f0.jpg"
+    )
+    sample_path = (
+        phone_sample if phone_sample.exists() else sorted(SAMPLE_IMAGES_DIR.glob("*.jpg"))[0]
+    )
     detect_response = client.post(
         "/detect",
         files={"file": (sample_path.name, sample_path.read_bytes(), "image/jpeg")},
