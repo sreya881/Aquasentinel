@@ -2,7 +2,8 @@
 
 This service currently handles:
 - GET /health  -> backend and model availability check
-- POST /detect -> YOLOv8 inference on an uploaded image
+- POST /detect -> YOLOv8 inference on an uploaded image (chunked upload + worker thread)
+- GET /history -> SQLite-backed detection history (newest first)
 - GET /results/{filename} -> serves saved annotated detection images
 
 It does NOT implement live camera streaming, sensor telemetry, or ESP32 communication.
@@ -13,10 +14,12 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 if __package__:
+    from .database import DetectionHistoryDB
     from .detector import (
         ALLOWED_EXTENSIONS,
         DEFAULT_CONFIDENCE,
@@ -26,8 +29,9 @@ if __package__:
         InvalidImageError,
         ModelNotLoadedError,
     )
-    from .schemas import DetectionResponse, HealthResponse
+    from .schemas import DetectionResponse, HealthResponse, HistoryResponse
 else:
+    from database import DetectionHistoryDB
     from detector import (
         ALLOWED_EXTENSIONS,
         DEFAULT_CONFIDENCE,
@@ -37,19 +41,22 @@ else:
         InvalidImageError,
         ModelNotLoadedError,
     )
-    from schemas import DetectionResponse, HealthResponse
+    from schemas import DetectionResponse, HealthResponse, HistoryResponse
 
 logger = logging.getLogger("aquasentinel.backend")
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
+UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB chunks
 
-# Single detector instance shared across requests.
+# Single detector and SQLite history database instances shared across requests.
 detector = AquaSentinelDetector()
+history_db = DetectionHistoryDB()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Load the YOLOv8 model once when the server starts."""
+    """Initialize SQLite storage and load the YOLOv8 model once on startup."""
+    history_db.init_db()
     if not detector.is_loaded:
         try:
             detector.load()
@@ -92,8 +99,8 @@ RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/results", StaticFiles(directory=str(RESULTS_DIR)), name="results")
 
 
-def validate_upload(file: UploadFile, content: bytes) -> None:
-    """Validate uploaded filename, extension, content type, and size."""
+def validate_upload_metadata(file: UploadFile) -> None:
+    """Validate uploaded filename extension and content type before reading bytes."""
     filename = file.filename or ""
     extension = Path(filename).suffix.lower()
 
@@ -110,14 +117,34 @@ def validate_upload(file: UploadFile, content: bytes) -> None:
             detail=f"Unsupported content type '{file.content_type}'. Please upload an image file.",
         )
 
-    if not content:
+
+async def read_upload_in_chunks(file: UploadFile) -> bytes:
+    """Read an uploaded file in chunks while enforcing MAX_UPLOAD_BYTES."""
+    chunks: list[bytes] = []
+    total_bytes = 0
+
+    try:
+        while True:
+            chunk = await file.read(UPLOAD_CHUNK_SIZE)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(
+                        "Image exceeds the maximum allowed size of "
+                        f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB."
+                    ),
+                )
+            chunks.append(chunk)
+    finally:
+        await file.close()
+
+    if total_bytes == 0:
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Image exceeds the maximum allowed size of {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.",
-        )
+    return b"".join(chunks)
 
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])
@@ -132,6 +159,26 @@ def health_check() -> HealthResponse:
     )
 
 
+@app.get("/history", response_model=HistoryResponse, tags=["Detection"])
+def get_detection_history(
+    limit: int = Query(
+        default=50,
+        ge=1,
+        le=500,
+        description="Maximum number of records to return (default 50).",
+    ),
+    offset: int = Query(
+        default=0,
+        ge=0,
+        description="Number of newest records to skip (default 0).",
+    ),
+) -> HistoryResponse:
+    """Return previous YOLOv8 detection records from SQLite (newest first)."""
+    total = history_db.count()
+    records = history_db.get_history(limit=limit, offset=offset)
+    return HistoryResponse(total=total, limit=limit, offset=offset, records=records)
+
+
 @app.post("/detect", response_model=DetectionResponse, tags=["Detection"])
 async def detect_objects(
     file: UploadFile = File(..., description="Image file to analyze with YOLOv8."),
@@ -143,14 +190,22 @@ async def detect_objects(
     ),
 ) -> DetectionResponse:
     """Run YOLOv8 marine debris detection on an uploaded image."""
-    content = await file.read()
-    validate_upload(file, content)
+    validate_upload_metadata(file)
+    content = await read_upload_in_chunks(file)
 
     try:
-        output = detector.detect_bytes(
+        # Run synchronous YOLOv8 inference in a worker thread so the event loop stays responsive.
+        output = await run_in_threadpool(
+            detector.detect_bytes,
             image_bytes=content,
             filename=file.filename or "upload.jpg",
             conf=conf,
+        )
+        await run_in_threadpool(
+            history_db.record_detections,
+            image_filename=output["filename"],
+            detections=output["detections"],
+            annotated_image_filename=output["annotated_image_filename"],
         )
         return DetectionResponse(**output)
     except InvalidImageError as error:

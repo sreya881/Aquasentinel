@@ -40,3 +40,23 @@ class DetectionResponse(BaseModel):
     annotated_image_url: str = Field(
         description="Relative URL where the frontend can load the annotated image."
     )
+
+
+class HistoryRecord(BaseModel):
+    id: int = Field(description="Unique database record ID.")
+    timestamp: str = Field(description="UTC ISO-8601 timestamp when the detection was logged.")
+    object_name: str = Field(description="Detected object class name.")
+    confidence: float = Field(ge=0.0, le=1.0, description="Detection confidence (0 to 1).")
+    image_filename: str = Field(description="Original uploaded image filename.")
+    annotated_image_filename: str | None = Field(
+        default=None,
+        description="Saved annotated image filename served under /results/.",
+    )
+
+
+class HistoryResponse(BaseModel):
+    total: int = Field(description="Total number of stored detection records.")
+    limit: int = Field(description="Maximum records returned in this response.")
+    offset: int = Field(description="Number of newest records skipped.")
+    records: list[HistoryRecord] = Field(description="Stored detection records (newest first).")
+

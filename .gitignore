@@ -22,3 +22,19 @@ Thumbs.db
 # Vite
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# AquaSentinel backend runtime artifacts
+backend/detections.db
+backend/detections.db-journal
+backend/detections.db-wal
+backend/detections.db-shm
+backend/results/*.jpg
+backend/demo_results/

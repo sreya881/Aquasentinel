@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import threading
 from typing import Any
 from uuid import uuid4
 
@@ -66,6 +67,8 @@ class AquaSentinelDetector:
         self.imgsz = imgsz
         self.device: int | str = 0 if torch.cuda.is_available() else "cpu"
         self.model: YOLO | None = None
+        # Guard shared model.predict() calls when multiple requests run in worker threads.
+        self._predict_lock = threading.Lock()
 
         self.results_dir.mkdir(parents=True, exist_ok=True)
 
@@ -107,13 +110,14 @@ class AquaSentinelDetector:
 
         try:
             # Same prediction settings as aquasentinel_live_demo.py
-            results = self.model.predict(
-                source=image,
-                imgsz=self.imgsz,
-                conf=conf,
-                device=self.device,
-                verbose=False,
-            )
+            with self._predict_lock:
+                results = self.model.predict(
+                    source=image,
+                    imgsz=self.imgsz,
+                    conf=conf,
+                    device=self.device,
+                    verbose=False,
+                )
 
             if not results:
                 raise InferenceError("Model returned no results.")

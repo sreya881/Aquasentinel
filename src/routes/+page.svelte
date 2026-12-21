@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as Empty from '#lib/components/ui/empty/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
@@ -26,26 +26,67 @@
 	import CompassIcon from '@lucide/svelte/icons/compass';
 	import GaugeIcon from '@lucide/svelte/icons/gauge';
 	import LightbulbIcon from '@lucide/svelte/icons/lightbulb';
+	import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import OctagonAlertIcon from '@lucide/svelte/icons/octagon-alert';
 	import PlayIcon from '@lucide/svelte/icons/play';
+	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import ScanEyeIcon from '@lucide/svelte/icons/scan-eye';
 	import SquareIcon from '@lucide/svelte/icons/square';
 	import SunIcon from '@lucide/svelte/icons/sun';
 	import ThermometerIcon from '@lucide/svelte/icons/thermometer';
+	import UploadIcon from '@lucide/svelte/icons/upload';
 	import VideoIcon from '@lucide/svelte/icons/video';
 	import VideoOffIcon from '@lucide/svelte/icons/video-off';
 	import WavesIcon from '@lucide/svelte/icons/waves';
+	import XIcon from '@lucide/svelte/icons/x';
+
+	const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000').replace(
+		/\/$/,
+		''
+	);
 
 	type MoveCommand = 'IDLE' | 'FORWARD' | 'BACKWARD' | 'LEFT' | 'RIGHT' | 'UP' | 'DOWN';
 	type FeedMode = 'raw' | 'enhanced';
 
-	type DetectionRow = {
+	type ApiHistoryRecord = {
 		id: number;
-		time: string;
-		label: string;
-		confidence: string;
-		depth: string;
+		timestamp: string;
+		object_name: string;
+		confidence: number;
+		image_filename: string;
+		annotated_image_filename: string | null;
+	};
+
+	type ApiHistoryResponse = {
+		total: number;
+		limit: number;
+		offset: number;
+		records: ApiHistoryRecord[];
+	};
+
+	type ApiDetection = {
+		class_id: number;
+		class_name: string;
+		confidence: number;
+		bbox: {
+			x1: number;
+			y1: number;
+			x2: number;
+			y2: number;
+		};
+	};
+
+	type ApiDetectionResponse = {
+		filename: string;
+		image_width: number;
+		image_height: number;
+		confidence_threshold: number;
+		device: string;
+		detection_count: number;
+		detections: ApiDetection[];
+		annotated_image_filename: string;
+		annotated_image_url: string;
 	};
 
 	// Machine state
@@ -70,8 +111,19 @@
 	let yawDeg = $state<number | null>(null);
 	let tempCelsius = $state<number | null>(null);
 
-	// Detections (empty until PC-side YOLO stream produces results)
-	let detections = $state<DetectionRow[]>([]);
+	// Detection history loaded from SQLite via GET /history
+	let historyRecords = $state<ApiHistoryRecord[]>([]);
+	let historyTotal = $state(0);
+	let isLoadingHistory = $state(false);
+	let historyError = $state<string | null>(null);
+
+	// Uploaded image YOLOv8 detection state
+	let fileInputEl = $state<HTMLInputElement | null>(null);
+	let isDetecting = $state(false);
+	let annotatedImageUrl = $state<string | null>(null);
+	let uploadedFilename = $state<string | null>(null);
+	let lastDetectionCount = $state<number | null>(null);
+	let detectionError = $state<string | null>(null);
 
 	// 6 Thrusters: 2 Forward/Backward, 2 Left/Right, 2 Up/Down
 	const thrusterPairs = $derived.by(() => {
@@ -96,9 +148,50 @@
 		}
 	});
 
+	onMount(() => {
+		loadHistory();
+	});
+
 	onDestroy(() => {
 		stopCameraStream();
 	});
+
+	function formatTimestamp(iso: string): string {
+		const date = new Date(iso);
+		return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+	}
+
+	async function loadHistory() {
+		isLoadingHistory = true;
+		historyError = null;
+
+		try {
+			const response = await fetch(`${API_BASE_URL}/history?limit=50`);
+			if (!response.ok) {
+				let message = `Could not load history (HTTP ${response.status}).`;
+				try {
+					const payload = (await response.json()) as { detail?: string };
+					if (payload?.detail) message = payload.detail;
+				} catch {
+					// Keep fallback HTTP error message.
+				}
+				throw new Error(message);
+			}
+
+			const data = (await response.json()) as ApiHistoryResponse;
+			historyRecords = data.records;
+			historyTotal = data.total;
+		} catch (error) {
+			historyError =
+				error instanceof TypeError
+					? `Cannot reach backend at ${API_BASE_URL}. Start the FastAPI server to load detection history.`
+					: error instanceof Error
+						? error.message
+						: 'Unexpected error while loading detection history.';
+		} finally {
+			isLoadingHistory = false;
+		}
+	}
 
 	function stopCameraStream() {
 		if (activeStream) {
@@ -118,6 +211,7 @@
 		}
 
 		cameraError = null;
+		clearUploadedResult();
 		cameraOn = true;
 
 		if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
@@ -135,9 +229,108 @@
 		}
 	}
 
-	function captureSnapshot() {
+	function clearUploadedResult() {
+		annotatedImageUrl = null;
+		uploadedFilename = null;
+		lastDetectionCount = null;
+		detectionError = null;
+	}
+
+	function openFilePicker() {
+		fileInputEl?.click();
+	}
+
+	async function handleImageUpload(event: Event) {
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		// Reset input so selecting the same file again still triggers onchange.
+		input.value = '';
+		if (!file) return;
+
+		if (cameraOn) {
+			stopCameraStream();
+			cameraOn = false;
+			cameraError = null;
+		}
+
+		isDetecting = true;
+		detectionError = null;
+		annotatedImageUrl = null;
+		uploadedFilename = file.name;
+		lastDetectionCount = null;
+
+		const formData = new FormData();
+		formData.append('file', file);
+
+		try {
+			const response = await fetch(`${API_BASE_URL}/detect`, {
+				method: 'POST',
+				body: formData
+			});
+
+			if (!response.ok) {
+				let message = `Detection failed (HTTP ${response.status}).`;
+				try {
+					const payload = (await response.json()) as { detail?: string };
+					if (payload?.detail) message = payload.detail;
+				} catch {
+					// Keep fallback HTTP error message.
+				}
+				throw new Error(message);
+			}
+
+			const data = (await response.json()) as ApiDetectionResponse;
+
+			annotatedImageUrl = `${API_BASE_URL}${data.annotated_image_url}`;
+			uploadedFilename = data.filename;
+			lastDetectionCount = data.detection_count;
+
+			// Reload stored history from SQLite so newest records appear immediately.
+			await loadHistory();
+
+			toast('Detection complete', {
+				description:
+					data.detection_count === 0
+						? `No objects detected in ${data.filename}.`
+						: `${data.detection_count} object${data.detection_count === 1 ? '' : 's'} detected in ${data.filename}.`
+			});
+		} catch (error) {
+			const message =
+				error instanceof TypeError
+					? `Cannot reach backend at ${API_BASE_URL}. Start the FastAPI server and try again.`
+					: error instanceof Error
+						? error.message
+						: 'Unexpected error during image detection.';
+			detectionError = message;
+			toast('Detection failed', { description: message });
+		} finally {
+			isDetecting = false;
+		}
+	}
+
+	async function captureSnapshot() {
+		if (annotatedImageUrl) {
+			try {
+				const response = await fetch(annotatedImageUrl);
+				if (!response.ok) throw new Error('Download failed');
+				const blob = await response.blob();
+				const objectUrl = URL.createObjectURL(blob);
+				const link = document.createElement('a');
+				link.download = `aquasentinel-${Date.now()}-result.jpg`;
+				link.href = objectUrl;
+				link.click();
+				URL.revokeObjectURL(objectUrl);
+				toast('Annotated image saved');
+			} catch {
+				window.open(annotatedImageUrl, '_blank', 'noopener,noreferrer');
+			}
+			return;
+		}
+
 		if (!cameraOn || !activeStream || !videoEl) {
-			toast('Camera unavailable', { description: 'Turn on a connected camera to capture.' });
+			toast('Camera unavailable', {
+				description: 'Turn on a connected camera or upload an image first.'
+			});
 			return;
 		}
 		const canvas = document.createElement('canvas');
@@ -255,7 +448,34 @@
 						Ethernet video processed on this PC (OpenCV &amp; YOLO)
 					</Card.Description>
 					<Card.Action>
-						<div class="flex items-center gap-2">
+						<div class="flex flex-wrap items-center gap-2">
+							<input
+								bind:this={fileInputEl}
+								type="file"
+								accept=".jpg,.jpeg,.png,.bmp,.webp,image/*"
+								class="hidden"
+								onchange={handleImageUpload}
+							/>
+							<Button
+								variant="outline"
+								size="sm"
+								onclick={openFilePicker}
+								disabled={isDetecting}
+							>
+								{#if isDetecting}
+									<LoaderCircleIcon class="animate-spin" data-icon="inline-start" />
+									Analyzing...
+								{:else}
+									<UploadIcon data-icon="inline-start" />
+									Upload Image
+								{/if}
+							</Button>
+							{#if annotatedImageUrl || detectionError}
+								<Button variant="ghost" size="sm" onclick={clearUploadedResult} aria-label="Clear uploaded image">
+									<XIcon data-icon="inline-start" />
+									Clear
+								</Button>
+							{/if}
 							<Button
 								variant={cameraOn ? 'default' : 'outline'}
 								size="sm"
@@ -278,7 +498,34 @@
 					<div
 						class="bg-muted/40 relative z-0 isolate flex aspect-video max-h-[480px] min-h-72 w-full items-center justify-center overflow-hidden rounded-lg border"
 					>
-						{#if cameraOn && !cameraError}
+						{#if isDetecting}
+							<Empty.Root>
+								<Empty.Header>
+									<Empty.Media variant="icon">
+										<LoaderCircleIcon class="animate-spin" />
+									</Empty.Media>
+									<Empty.Title>Running YOLOv8 Detection</Empty.Title>
+									<Empty.Description>
+										Analyzing {uploadedFilename ?? 'uploaded image'} with best.pt on the backend...
+									</Empty.Description>
+								</Empty.Header>
+							</Empty.Root>
+						{:else if annotatedImageUrl}
+							<img
+								src={annotatedImageUrl}
+								alt="Annotated YOLOv8 detection result for {uploadedFilename ?? 'uploaded image'}"
+								class="absolute inset-0 size-full bg-black/90 object-contain"
+							/>
+							<div class="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2">
+								<Badge variant="default">YOLOv8 Result</Badge>
+								<Badge variant="secondary">
+									{lastDetectionCount ?? 0} detected
+								</Badge>
+								{#if uploadedFilename}
+									<Badge variant="outline">{uploadedFilename}</Badge>
+								{/if}
+							</div>
+						{:else if cameraOn && !cameraError}
 							<video
 								bind:this={videoEl}
 								autoplay
@@ -302,11 +549,16 @@
 										<VideoOffIcon />
 									</Empty.Media>
 									<Empty.Title>
-										{cameraOn ? 'No Camera Signal' : 'Camera is Off'}
+										{detectionError
+											? 'Detection Error'
+											: cameraOn
+												? 'No Camera Signal'
+												: 'Camera is Off'}
 									</Empty.Title>
 									<Empty.Description>
-										{cameraError ??
-											'Click "Turn On Camera" to view live feedback from the underwater camera.'}
+										{detectionError ??
+											cameraError ??
+											'Click "Upload Image" to run YOLOv8 detection or "Turn On Camera" for local webcam preview.'}
 									</Empty.Description>
 								</Empty.Header>
 							</Empty.Root>
@@ -553,28 +805,70 @@
 			</Card.Root>
 		</section>
 
-		<!-- DETECTIONS -->
+		<!-- DETECTIONS / HISTORY -->
 		<Card.Root>
 			<Card.Header>
-				<Card.Title>Detections</Card.Title>
-				<Card.Description>Latest objects detected by YOLOv8 on this PC</Card.Description>
+				<Card.Title>Detection History</Card.Title>
+				<Card.Description>
+					Stored YOLOv8 detections from SQLite (newest first)
+				</Card.Description>
 				<Card.Action>
-					<Badge variant="outline">
-						<ScanEyeIcon data-icon="inline-start" />
-						{detections.length} logged
-					</Badge>
+					<div class="flex items-center gap-2">
+						<Badge variant="outline">
+							<ScanEyeIcon data-icon="inline-start" />
+							{historyTotal} stored
+						</Badge>
+						<Button
+							variant="outline"
+							size="sm"
+							onclick={loadHistory}
+							disabled={isLoadingHistory}
+						>
+							<RefreshCwIcon
+								class={isLoadingHistory ? 'animate-spin' : ''}
+								data-icon="inline-start"
+							/>
+							Refresh
+						</Button>
+					</div>
 				</Card.Action>
 			</Card.Header>
 			<Card.Content>
-				{#if detections.length === 0}
+				{#if isLoadingHistory && historyRecords.length === 0}
+					<Empty.Root class="border">
+						<Empty.Header>
+							<Empty.Media variant="icon">
+								<LoaderCircleIcon class="animate-spin" />
+							</Empty.Media>
+							<Empty.Title>Loading detection history</Empty.Title>
+							<Empty.Description>
+								Fetching stored records from {API_BASE_URL}/history...
+							</Empty.Description>
+						</Empty.Header>
+					</Empty.Root>
+				{:else if historyError}
 					<Empty.Root class="border">
 						<Empty.Header>
 							<Empty.Media variant="icon">
 								<ScanEyeIcon />
 							</Empty.Media>
-							<Empty.Title>No detections yet</Empty.Title>
+							<Empty.Title>Could not load detection history</Empty.Title>
+							<Empty.Description>{historyError}</Empty.Description>
+							<Button variant="outline" size="sm" class="mt-2" onclick={loadHistory}>
+								<RefreshCwIcon data-icon="inline-start" />
+								Retry
+							</Button>
+						</Empty.Header>
+					</Empty.Root>
+				{:else if historyRecords.length === 0}
+					<Empty.Root class="border">
+						<Empty.Header>
+							<Empty.Media variant="icon">
+								<ScanEyeIcon />
+							</Empty.Media>
+							<Empty.Title>No detection history yet</Empty.Title>
 							<Empty.Description>
-								Detected objects, confidence scores, and depth will appear here when the live feed is active.
+								Detected objects from uploaded images will be saved to SQLite and appear here.
 							</Empty.Description>
 						</Empty.Header>
 					</Empty.Root>
@@ -585,16 +879,22 @@
 								<Table.Head>Time</Table.Head>
 								<Table.Head>Object</Table.Head>
 								<Table.Head>Confidence</Table.Head>
-								<Table.Head class="text-right">Depth</Table.Head>
+								<Table.Head class="text-right">Image</Table.Head>
 							</Table.Row>
 						</Table.Header>
 						<Table.Body>
-							{#each detections as row (row.id)}
+							{#each historyRecords as row (row.id)}
 								<Table.Row>
-									<Table.Cell class="text-muted-foreground font-mono text-xs">{row.time}</Table.Cell>
-									<Table.Cell class="font-medium">{row.label}</Table.Cell>
-									<Table.Cell class="font-mono text-xs">{row.confidence}</Table.Cell>
-									<Table.Cell class="text-right font-mono text-xs">{row.depth}</Table.Cell>
+									<Table.Cell class="text-muted-foreground font-mono text-xs">
+										{formatTimestamp(row.timestamp)}
+									</Table.Cell>
+									<Table.Cell class="font-medium">{row.object_name}</Table.Cell>
+									<Table.Cell class="font-mono text-xs">
+										{(row.confidence * 100).toFixed(1)}%
+									</Table.Cell>
+									<Table.Cell class="text-right font-mono text-xs">
+										{row.image_filename}
+									</Table.Cell>
 								</Table.Row>
 							{/each}
 						</Table.Body>
