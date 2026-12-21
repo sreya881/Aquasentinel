@@ -200,7 +200,7 @@
 
 <div class="bg-background text-foreground flex min-h-screen flex-col">
 	<!-- MINIMAL HEADER -->
-	<header class="bg-background/95 sticky top-0 border-b backdrop-blur">
+	<header class="bg-background/95 sticky top-0 z-20 border-b backdrop-blur">
 		<div class="mx-auto flex h-14 w-full max-w-7xl items-center justify-between gap-4 px-4 md:px-6">
 			<div class="flex min-w-0 items-center gap-3">
 				<div
@@ -226,7 +226,13 @@
 					{machineRunning ? 'Running' : 'Stopped'}
 				</Badge>
 
-				<Button variant="ghost" size="icon" onclick={toggleMode} aria-label="Toggle theme">
+				<Button
+					variant="ghost"
+					size="icon"
+					class="relative"
+					onclick={toggleMode}
+					aria-label="Toggle theme"
+				>
 					<SunIcon class="scale-100 rotate-0 transition-all dark:scale-0 dark:-rotate-90" />
 					<MoonIcon
 						class="absolute scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0"
@@ -238,7 +244,7 @@
 	</header>
 
 	<!-- MAIN WORKSPACE -->
-	<main class="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-4 p-4 md:p-6">
+	<main class="relative z-0 mx-auto flex w-full max-w-7xl flex-1 flex-col gap-4 p-4 md:p-6">
 		<!-- CAMERA FEED + MOVEMENT CONTROLS SIDE BY SIDE -->
 		<section class="grid grid-cols-1 gap-4 lg:grid-cols-12">
 			<!-- LIVE CAMERA FEED -->
@@ -270,7 +276,7 @@
 				<Card.Content class="flex flex-1 flex-col gap-3">
 					<!-- VIDEO VIEWPORT -->
 					<div
-						class="bg-muted/40 relative flex min-h-80 flex-1 items-center justify-center overflow-hidden rounded-lg border md:min-h-[420px]"
+						class="bg-muted/40 relative z-0 isolate flex aspect-video max-h-[480px] min-h-72 w-full items-center justify-center overflow-hidden rounded-lg border"
 					>
 						{#if cameraOn && !cameraError}
 							<video
@@ -278,9 +284,9 @@
 								autoplay
 								playsinline
 								muted
-								class="h-full w-full object-cover"
+								class="absolute inset-0 size-full object-cover"
 							></video>
-							<div class="absolute top-3 left-3 flex items-center gap-2">
+							<div class="absolute top-3 left-3 z-10 flex items-center gap-2">
 								<Badge variant="default">LIVE</Badge>
 								<Badge variant="secondary">
 									{feedMode === 'enhanced' ? 'OpenCV Enhanced' : 'Raw'}
