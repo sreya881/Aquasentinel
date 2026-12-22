@@ -26,10 +26,10 @@
 	import CompassIcon from '@lucide/svelte/icons/compass';
 	import GaugeIcon from '@lucide/svelte/icons/gauge';
 	import LightbulbIcon from '@lucide/svelte/icons/lightbulb';
+	import Link2OffIcon from '@lucide/svelte/icons/link-2-off';
 	import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import OctagonAlertIcon from '@lucide/svelte/icons/octagon-alert';
-	import PlayIcon from '@lucide/svelte/icons/play';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import ScanEyeIcon from '@lucide/svelte/icons/scan-eye';
 	import SquareIcon from '@lucide/svelte/icons/square';
@@ -46,7 +46,6 @@
 		''
 	);
 
-	type MoveCommand = 'IDLE' | 'FORWARD' | 'BACKWARD' | 'LEFT' | 'RIGHT' | 'UP' | 'DOWN';
 	type FeedMode = 'raw' | 'enhanced';
 
 	type ApiHistoryRecord = {
@@ -89,11 +88,9 @@
 		annotated_image_url: string;
 	};
 
-	// Machine state
-	let machineRunning = $state(false);
-	let activeCommand = $state<MoveCommand>('IDLE');
-	let speedPercent = $state(50);
-	let lightsOn = $state(false);
+	// Planned robot hardware state (physical ROV is not assembled/connected yet)
+	const hardwareConnected = false;
+	let plannedSpeedPercent = $state(50);
 
 	// Camera & live feedback state
 	let cameraOn = $state(false);
@@ -124,23 +121,6 @@
 	let uploadedFilename = $state<string | null>(null);
 	let lastDetectionCount = $state<number | null>(null);
 	let detectionError = $state<string | null>(null);
-
-	// 6 Thrusters: 2 Forward/Backward, 2 Left/Right, 2 Up/Down
-	const thrusterPairs = $derived.by(() => {
-		const p = machineRunning ? speedPercent : 0;
-		return {
-			surge:
-				activeCommand === 'FORWARD'
-					? `+${p}%`
-					: activeCommand === 'BACKWARD'
-						? `-${p}%`
-						: '0%',
-			lateral:
-				activeCommand === 'RIGHT' ? `+${p}%` : activeCommand === 'LEFT' ? `-${p}%` : '0%',
-			vertical:
-				activeCommand === 'UP' ? `+${p}%` : activeCommand === 'DOWN' ? `-${p}%` : '0%'
-		};
-	});
 
 	$effect(() => {
 		if (videoEl && activeStream) {
@@ -345,51 +325,7 @@
 		link.click();
 		toast('Snapshot saved');
 	}
-
-	function startMachine() {
-		machineRunning = true;
-		toast('Machine started', { description: 'All 6 thrusters armed for manual control.' });
-	}
-
-	function stopMachine() {
-		machineRunning = false;
-		activeCommand = 'IDLE';
-		lightsOn = false;
-		toast('Machine stopped', { description: 'All 6 thrusters set to 0%.' });
-	}
-
-	function sendMove(cmd: MoveCommand) {
-		if (!machineRunning) {
-			toast('Machine is stopped', { description: 'Press Start to enable thruster controls.' });
-			return;
-		}
-		activeCommand = cmd;
-	}
-
-	function handleKeydown(event: KeyboardEvent) {
-		const target = event.target as HTMLElement | null;
-		if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
-
-		if (event.code === 'Space' && machineRunning) {
-			event.preventDefault();
-			stopMachine();
-			return;
-		}
-
-		if (!machineRunning) return;
-
-		const key = event.key.toLowerCase();
-		if (key === 'w' || key === 'arrowup') sendMove('FORWARD');
-		else if (key === 's' || key === 'arrowdown') sendMove('BACKWARD');
-		else if (key === 'a' || key === 'arrowleft') sendMove('LEFT');
-		else if (key === 'd' || key === 'arrowright') sendMove('RIGHT');
-		else if (key === 'q') sendMove('UP');
-		else if (key === 'e') sendMove('DOWN');
-		else if (key === 'x') sendMove('IDLE');
-	}
 </script>
-
-<svelte:window onkeydown={handleKeydown} />
 
 <div class="bg-background text-foreground flex min-h-screen flex-col">
 	<!-- MINIMAL HEADER -->
@@ -412,12 +348,10 @@
 			<div class="flex shrink-0 items-center gap-2">
 				<Badge variant="outline" class="hidden sm:inline-flex">
 					<CableIcon data-icon="inline-start" />
-					Ethernet: Offline
+					Ethernet: Not Connected
 				</Badge>
 
-				<Badge variant={machineRunning ? 'default' : 'secondary'}>
-					{machineRunning ? 'Running' : 'Stopped'}
-				</Badge>
+				<Badge variant="secondary">Hardware Not Connected</Badge>
 
 				<Button
 					variant="ghost"
@@ -585,158 +519,127 @@
 				</Card.Footer>
 			</Card.Root>
 
-			<!-- MACHINE & 6-THRUSTER MOVEMENT CONTROLS -->
+			<!-- ROBOT CONTROLS (PLANNED — HARDWARE NOT CONNECTED) -->
 			<Card.Root class="flex flex-col lg:col-span-4">
 				<Card.Header>
-					<Card.Title>Controls</Card.Title>
-					<Card.Description>6 thrusters · Manual operation</Card.Description>
+					<Card.Title>Robot Controls</Card.Title>
+					<Card.Description>Hardware Integration Pending</Card.Description>
 					<Card.Action>
-						<Badge variant="outline">{activeCommand}</Badge>
+						<Badge variant="secondary">Offline</Badge>
 					</Card.Action>
 				</Card.Header>
 
 				<Card.Content class="flex flex-1 flex-col gap-5">
-					<!-- START / STOP MACHINE -->
+					<p
+						class="bg-muted/50 text-muted-foreground rounded-md border px-3 py-2 text-xs leading-relaxed"
+					>
+						Physical robot control will be available after hardware integration.
+					</p>
+
+					<!-- CONNECT / STOP ROBOT -->
 					<div class="grid grid-cols-2 gap-2">
-						<Button size="lg" onclick={startMachine} disabled={machineRunning}>
-							<PlayIcon data-icon="inline-start" />
-							Start
+						<Button size="lg" disabled={!hardwareConnected}>
+							<Link2OffIcon data-icon="inline-start" />
+							Connect Robot
 						</Button>
-						<Button
-							variant="outline"
-							size="lg"
-							onclick={stopMachine}
-							disabled={!machineRunning}
-						>
+						<Button variant="outline" size="lg" disabled={!hardwareConnected}>
 							<SquareIcon data-icon="inline-start" />
-							Stop
+							Stop Robot
 						</Button>
 					</div>
 
 					<Separator />
 
-					<!-- DIRECTIONAL PAD: FWD/BACK + LEFT/RIGHT + UP/DOWN -->
+					<!-- DIRECTIONAL PAD: DISABLED UNTIL HARDWARE INTEGRATION -->
 					<div class="flex flex-col gap-3">
 						<div class="grid grid-cols-3 gap-2">
-							<Button
-								variant={activeCommand === 'UP' ? 'default' : 'outline'}
-								size="lg"
-								onclick={() => sendMove('UP')}
-								disabled={!machineRunning}
-							>
+							<Button variant="outline" size="lg" disabled>
 								<ChevronUpIcon data-icon="inline-start" />
 								Up
 							</Button>
-							<Button
-								variant={activeCommand === 'FORWARD' ? 'default' : 'secondary'}
-								size="lg"
-								onclick={() => sendMove('FORWARD')}
-								disabled={!machineRunning}
-							>
+							<Button variant="secondary" size="lg" disabled>
 								<ArrowUpIcon data-icon="inline-start" />
 								Fwd
 							</Button>
-							<Button
-								variant={activeCommand === 'DOWN' ? 'default' : 'outline'}
-								size="lg"
-								onclick={() => sendMove('DOWN')}
-								disabled={!machineRunning}
-							>
+							<Button variant="outline" size="lg" disabled>
 								<ChevronDownIcon data-icon="inline-start" />
 								Down
 							</Button>
 
-							<Button
-								variant={activeCommand === 'LEFT' ? 'default' : 'secondary'}
-								size="lg"
-								onclick={() => sendMove('LEFT')}
-								disabled={!machineRunning}
-							>
+							<Button variant="secondary" size="lg" disabled>
 								<ArrowLeftIcon data-icon="inline-start" />
 								Left
 							</Button>
-							<Button
-								variant="outline"
-								size="lg"
-								onclick={() => sendMove('IDLE')}
-								disabled={!machineRunning}
-							>
-								Hold
-							</Button>
-							<Button
-								variant={activeCommand === 'RIGHT' ? 'default' : 'secondary'}
-								size="lg"
-								onclick={() => sendMove('RIGHT')}
-								disabled={!machineRunning}
-							>
+							<Button variant="outline" size="lg" disabled>Hold</Button>
+							<Button variant="secondary" size="lg" disabled>
 								<ArrowRightIcon data-icon="inline-start" />
 								Right
 							</Button>
 
 							<div></div>
-							<Button
-								variant={activeCommand === 'BACKWARD' ? 'default' : 'secondary'}
-								size="lg"
-								onclick={() => sendMove('BACKWARD')}
-								disabled={!machineRunning}
-							>
+							<Button variant="secondary" size="lg" disabled>
 								<ArrowDownIcon data-icon="inline-start" />
 								Back
 							</Button>
 							<div></div>
 						</div>
 
-						<!-- 6-THRUSTER PAIR READOUT -->
+						<!-- 6-THRUSTER STATUS (NO LIVE TELEMETRY YET) -->
 						<div class="grid grid-cols-3 gap-2 text-center">
 							<div class="bg-muted/50 rounded-md border px-2 py-2">
 								<p class="text-muted-foreground text-[11px]">Fwd/Back ×2</p>
-								<p class="font-mono text-xs font-semibold">{thrusterPairs.surge}</p>
+								<p class="text-muted-foreground font-mono text-xs font-semibold">N/A</p>
 							</div>
 							<div class="bg-muted/50 rounded-md border px-2 py-2">
 								<p class="text-muted-foreground text-[11px]">Left/Right ×2</p>
-								<p class="font-mono text-xs font-semibold">{thrusterPairs.lateral}</p>
+								<p class="text-muted-foreground font-mono text-xs font-semibold">N/A</p>
 							</div>
 							<div class="bg-muted/50 rounded-md border px-2 py-2">
 								<p class="text-muted-foreground text-[11px]">Up/Down ×2</p>
-								<p class="font-mono text-xs font-semibold">{thrusterPairs.vertical}</p>
+								<p class="text-muted-foreground font-mono text-xs font-semibold">N/A</p>
 							</div>
 						</div>
 					</div>
 
 					<Separator />
 
-					<!-- SPEED & LIGHTS -->
+					<!-- PLANNED SPEED CONFIGURATION & LIGHTS -->
 					<div class="flex flex-col gap-4">
 						<div class="flex flex-col gap-2">
 							<div class="flex items-center justify-between text-xs">
-								<span class="font-medium">Speed</span>
-								<span class="text-muted-foreground font-mono">{speedPercent}%</span>
+								<span class="text-muted-foreground font-medium">Speed (Hardware Pending)</span>
+								<span class="text-muted-foreground font-mono">-- %</span>
 							</div>
-							<Slider type="single" bind:value={speedPercent} min={10} max={100} step={5} />
+							<Slider
+								type="single"
+								bind:value={plannedSpeedPercent}
+								min={10}
+								max={100}
+								step={5}
+								disabled
+							/>
+							<p class="text-muted-foreground text-[11px]">
+								Enabled after robot connection.
+							</p>
 						</div>
 
 						<div class="flex items-center justify-between">
-							<span class="flex items-center gap-2 text-xs font-medium">
+							<span class="text-muted-foreground flex items-center gap-2 text-xs font-medium">
 								<LightbulbIcon class="size-4" />
-								LED Lights
+								LED Lights (Hardware Pending)
 							</span>
-							<Switch bind:checked={lightsOn} />
+							<Switch checked={false} disabled />
 						</div>
 					</div>
 				</Card.Content>
 
 				<Card.Footer class="flex flex-col gap-2 border-t">
-					<Button
-						variant="outline"
-						class="w-full"
-						onclick={stopMachine}
-						disabled={!machineRunning}
-					>
+					<Button variant="outline" class="w-full" disabled>
 						<OctagonAlertIcon data-icon="inline-start" />
-						Emergency Stop (Space)
+						Emergency Stop
 					</Button>
 					<p class="text-muted-foreground text-center text-[11px]">
-						WASD move · Q/E up/down · X hold
+						Keyboard controls disabled until hardware is connected.
 					</p>
 				</Card.Footer>
 			</Card.Root>
