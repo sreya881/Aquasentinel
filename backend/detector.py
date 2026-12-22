@@ -234,6 +234,7 @@ class AquaSentinelDetector:
         filename: str,
         conf: float = DEFAULT_CONFIDENCE,
         mode: str = "all",
+        persist_file: bool = True,
     ) -> dict[str, Any]:
         """Run YOLOv8 detection on uploaded image bytes and save an annotated result.
 
@@ -241,6 +242,9 @@ class AquaSentinelDetector:
           - "all": runs both 4-class and 19-class debris models (default, 23 classes)
           - "items": runs only the 4-class model (phone, jewelry, glasses, human_body)
           - "debris": runs only the 19-class marine debris model
+        persist_file:
+          - True: saves a uniquely named result JPEG (for uploads & history)
+          - False: overwrites a single live_latest.jpg (prevents disk bloat during webcam detection)
         """
         if self.model is None:
             raise ModelNotLoadedError("YOLOv8 model is not loaded.")
@@ -282,7 +286,11 @@ class AquaSentinelDetector:
             # Highest confidence first so UI / history reads cleanly.
             detections.sort(key=lambda d: d["confidence"], reverse=True)
 
-            output_filename = f"{sanitize_stem(filename)}_{uuid4().hex[:8]}_result.jpg"
+            output_filename = (
+                f"{sanitize_stem(filename)}_{uuid4().hex[:8]}_result.jpg"
+                if persist_file
+                else "live_latest.jpg"
+            )
             output_path = self.results_dir / output_filename
 
             self.results_dir.mkdir(parents=True, exist_ok=True)

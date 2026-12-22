@@ -97,13 +97,24 @@
 	let speedPercent = $state(50);
 	let lightsOn = $state(false);
 
-	// Camera & live feedback state
+	// Camera & live detection state
+	const LIVE_DETECT_INTERVAL_MS = 900;
+	const LIVE_CAPTURE_MAX_WIDTH = 640;
 	let cameraOn = $state(false);
 	let cameraError = $state<string | null>(null);
+	let liveDetectError = $state<string | null>(null);
+	let liveAnnotatedUrl = $state<string | null>(null);
+	let liveDetections = $state<ApiDetection[]>([]);
+	let liveFrameBusy = $state(false);
+	let liveUpdatedAt = $state<string | null>(null);
 	let feedMode = $state<FeedMode>('enhanced');
 	let showBoxes = $state(true);
 	let videoEl = $state<HTMLVideoElement | null>(null);
 	let activeStream: MediaStream | null = null;
+	let liveCanvas: HTMLCanvasElement | null = null;
+	let liveLoopTimer: ReturnType<typeof setTimeout> | null = null;
+	let liveAbortController: AbortController | null = null;
+	let liveLoopActive = false;
 
 	// Live sensor readings (null until connected over Ethernet to ESP32)
 	let depthMeters = $state<number | null>(null);
@@ -230,7 +241,25 @@
 		}
 	}
 
+	function stopLiveDetectionLoop() {
+		liveLoopActive = false;
+		if (liveLoopTimer !== null) {
+			clearTimeout(liveLoopTimer);
+			liveLoopTimer = null;
+		}
+		if (liveAbortController) {
+			liveAbortController.abort();
+			liveAbortController = null;
+		}
+		liveFrameBusy = false;
+		liveAnnotatedUrl = null;
+		liveDetections = [];
+		liveDetectError = null;
+		liveUpdatedAt = null;
+	}
+
 	function stopCameraStream() {
+		stopLiveDetectionLoop();
 		if (activeStream) {
 			for (const track of activeStream.getTracks()) track.stop();
 			activeStream = null;
@@ -238,31 +267,146 @@
 		if (videoEl) videoEl.srcObject = null;
 	}
 
+	function scheduleNextLiveFrame() {
+		if (!liveLoopActive || !cameraOn) return;
+		if (liveLoopTimer !== null) clearTimeout(liveLoopTimer);
+		liveLoopTimer = setTimeout(() => {
+			liveLoopTimer = null;
+			void runLiveDetectionFrame();
+		}, LIVE_DETECT_INTERVAL_MS);
+	}
+
+	async function runLiveDetectionFrame() {
+		if (!liveLoopActive || !cameraOn || !activeStream || !videoEl || liveFrameBusy) {
+			return;
+		}
+		if (videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) {
+			scheduleNextLiveFrame();
+			return;
+		}
+
+		// Scale capture down to max 640px wide for responsive CPU inference.
+		const scale = Math.min(1, LIVE_CAPTURE_MAX_WIDTH / videoEl.videoWidth);
+		const targetW = Math.max(1, Math.round(videoEl.videoWidth * scale));
+		const targetH = Math.max(1, Math.round(videoEl.videoHeight * scale));
+		if (!liveCanvas) liveCanvas = document.createElement('canvas');
+		liveCanvas.width = targetW;
+		liveCanvas.height = targetH;
+		const ctx = liveCanvas.getContext('2d');
+		if (!ctx) {
+			scheduleNextLiveFrame();
+			return;
+		}
+		ctx.drawImage(videoEl, 0, 0, targetW, targetH);
+
+		const blob = await new Promise<Blob | null>((resolve) =>
+			liveCanvas?.toBlob(resolve, 'image/jpeg', 0.8)
+		);
+		if (!blob || !liveLoopActive || !cameraOn) {
+			scheduleNextLiveFrame();
+			return;
+		}
+
+		liveFrameBusy = true;
+		const controller = new AbortController();
+		liveAbortController = controller;
+		const modeForFrame = detectionMode;
+
+		try {
+			const formData = new FormData();
+			formData.append('file', blob, 'webcam_frame.jpg');
+
+			const response = await fetch(
+				`${API_BASE_URL}/detect?mode=${modeForFrame}&save_history=false`,
+				{
+					method: 'POST',
+					body: formData,
+					signal: controller.signal
+				}
+			);
+
+			if (!response.ok) {
+				let message = `Backend error (HTTP ${response.status}).`;
+				try {
+					const payload = (await response.json()) as { detail?: string };
+					if (payload?.detail) message = payload.detail;
+				} catch {
+					// Keep fallback HTTP error message.
+				}
+				throw new Error(message);
+			}
+
+			const data = (await response.json()) as ApiDetectionResponse;
+			if (!liveLoopActive || !cameraOn) return;
+
+			liveAnnotatedUrl = `${API_BASE_URL}${data.annotated_image_url}?t=${Date.now()}`;
+			liveDetections = data.detections;
+			liveUpdatedAt = new Date().toLocaleTimeString();
+			liveDetectError = null;
+		} catch (error) {
+			if (error instanceof DOMException && error.name === 'AbortError') return;
+			liveDetectError =
+				error instanceof TypeError
+					? `Cannot reach backend at ${API_BASE_URL}. Make sure FastAPI is running.`
+					: error instanceof Error
+						? error.message
+						: 'Live detection request failed.';
+		} finally {
+			if (liveAbortController === controller) liveAbortController = null;
+			liveFrameBusy = false;
+			scheduleNextLiveFrame();
+		}
+	}
+
+	function describeCameraError(error: unknown): string {
+		if (error && typeof error === 'object' && 'name' in error) {
+			const name = String((error as { name: string }).name);
+			if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+				return 'Camera permission denied. Allow webcam access in your browser settings and try again.';
+			}
+			if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+				return 'No webcam found on this device. Connect a camera or use Upload Image instead.';
+			}
+			if (name === 'NotReadableError' || name === 'TrackStartError') {
+				return 'Webcam is already in use by another application. Close it and try again.';
+			}
+		}
+		return 'Could not access webcam. Check browser permissions or use Upload Image instead.';
+	}
+
 	async function toggleCamera() {
-		if (cameraOn) {
+		if (cameraOn && !cameraError) {
 			stopCameraStream();
 			cameraOn = false;
 			cameraError = null;
-			toast('Camera turned off');
+			toast('Camera stopped');
 			return;
 		}
 
 		cameraError = null;
 		clearUploadedResult();
-		cameraOn = true;
 
 		if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-			cameraError = 'Waiting for Ethernet camera stream from robot.';
+			cameraOn = true;
+			cameraError =
+				'This browser does not support webcam access (getUserMedia). Try Chrome/Edge on localhost.';
 			return;
 		}
 
 		try {
-			activeStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+			activeStream = await navigator.mediaDevices.getUserMedia({
+				video: { width: { ideal: 640 }, height: { ideal: 480 } },
+				audio: false
+			});
+			cameraOn = true;
 			if (videoEl) videoEl.srcObject = activeStream;
-			toast('Camera turned on', { description: 'Showing live local video feedback.' });
-		} catch {
+			liveLoopActive = true;
+			scheduleNextLiveFrame();
+			toast('Camera started', { description: 'Live YOLOv8 detection is active.' });
+		} catch (error) {
 			stopCameraStream();
-			cameraError = 'No local camera detected. Waiting for Ethernet stream from robot.';
+			cameraOn = true;
+			cameraError = describeCameraError(error);
 		}
 	}
 
@@ -480,9 +624,9 @@
 			<!-- LIVE CAMERA FEED -->
 			<Card.Root class="flex flex-col lg:col-span-8">
 				<Card.Header>
-					<Card.Title>Live Camera Feed</Card.Title>
+					<Card.Title>Live Camera</Card.Title>
 					<Card.Description>
-						Ethernet video processed on this PC (OpenCV &amp; YOLO)
+						Laptop webcam live YOLOv8 detection &amp; image upload
 					</Card.Description>
 					<Card.Action>
 						<div class="flex flex-wrap items-center gap-2">
@@ -514,16 +658,16 @@
 								</Button>
 							{/if}
 							<Button
-								variant={cameraOn ? 'default' : 'outline'}
+								variant={cameraOn && !cameraError ? 'default' : 'outline'}
 								size="sm"
 								onclick={toggleCamera}
 							>
-								{#if cameraOn}
-									<VideoIcon data-icon="inline-start" />
-									Camera On
-								{:else}
+								{#if cameraOn && !cameraError}
 									<VideoOffIcon data-icon="inline-start" />
-									Turn On Camera
+									Stop Camera
+								{:else}
+									<VideoIcon data-icon="inline-start" />
+									Start Camera
 								{/if}
 							</Button>
 						</div>
@@ -568,17 +712,39 @@
 								autoplay
 								playsinline
 								muted
-								class="absolute inset-0 size-full object-cover"
+								class="absolute inset-0 size-full bg-black object-contain"
 							></video>
-							<div class="absolute top-3 left-3 z-10 flex items-center gap-2">
+							{#if showBoxes && liveAnnotatedUrl}
+								<img
+									src={liveAnnotatedUrl}
+									alt="Live YOLOv8 annotated camera frame"
+									class="pointer-events-none absolute inset-0 size-full bg-black object-contain"
+								/>
+							{/if}
+							<div class="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2">
 								<Badge variant="default">LIVE</Badge>
 								<Badge variant="secondary">
-									{feedMode === 'enhanced' ? 'OpenCV Enhanced' : 'Raw'}
+									{detectionMode === 'all'
+										? 'All (23)'
+										: detectionMode === 'items'
+											? 'Items (4)'
+											: 'Debris (19)'}
 								</Badge>
 								{#if showBoxes}
-									<Badge variant="outline">YOLO Boxes On</Badge>
+									<Badge variant="outline">
+										{liveFrameBusy ? 'Detecting…' : `${liveDetections.length} detected`}
+									</Badge>
+								{:else}
+									<Badge variant="outline">Boxes Off</Badge>
 								{/if}
 							</div>
+							{#if liveDetectError}
+								<div
+									class="bg-destructive/90 text-destructive-foreground absolute right-3 bottom-3 left-3 z-10 rounded-md px-3 py-1.5 text-xs"
+								>
+									{liveDetectError}
+								</div>
+							{/if}
 						{:else}
 							<Empty.Root>
 								<Empty.Header>
@@ -589,18 +755,45 @@
 										{detectionError
 											? 'Detection Error'
 											: cameraOn
-												? 'No Camera Signal'
+												? 'Camera Unavailable'
 												: 'Camera is Off'}
 									</Empty.Title>
 									<Empty.Description>
 										{detectionError ??
 											cameraError ??
-											'Click "Upload Image" to run YOLOv8 detection or "Turn On Camera" for local webcam preview.'}
+											'Click "Start Camera" for live webcam detection or "Upload Image" to analyze a file.'}
 									</Empty.Description>
 								</Empty.Header>
 							</Empty.Root>
 						{/if}
 					</div>
+
+					{#if cameraOn && !cameraError}
+						<div class="bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
+							<div class="flex flex-wrap items-center gap-1.5">
+								{#if liveDetections.length === 0}
+									<span class="text-muted-foreground">
+										{liveDetectError
+											? 'Waiting for backend response…'
+											: liveUpdatedAt
+												? 'No objects detected in latest frame.'
+												: 'Waiting for first detection frame…'}
+									</span>
+								{:else}
+									{#each liveDetections as det, i (`${det.class_id}-${i}`)}
+										<Badge variant="secondary" class="font-mono">
+											{det.class_name} {(det.confidence * 100).toFixed(1)}%
+										</Badge>
+									{/each}
+								{/if}
+							</div>
+							{#if liveUpdatedAt}
+								<span class="text-muted-foreground font-mono text-[11px]">
+									Updated {liveUpdatedAt}
+								</span>
+							{/if}
+						</div>
+					{/if}
 				</Card.Content>
 
 				<Card.Footer class="flex flex-wrap items-center justify-between gap-3 border-t">

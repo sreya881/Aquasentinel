@@ -193,6 +193,10 @@ async def detect_objects(
         pattern="^(all|items|debris)$",
         description="Which models to run: 'all' (23 classes), 'items' (4 classes), or 'debris' (19 classes).",
     ),
+    save_history: bool = Query(
+        default=True,
+        description="Whether to persist unique result images and SQLite history rows (set false for live webcam frames).",
+    ),
 ) -> DetectionResponse:
     """Run YOLOv8 detection on an uploaded image (both 4-class and 19-class debris models by default)."""
     validate_upload_metadata(file)
@@ -206,13 +210,15 @@ async def detect_objects(
             filename=file.filename or "upload.jpg",
             conf=conf,
             mode=mode,
+            persist_file=save_history,
         )
-        await run_in_threadpool(
-            history_db.record_detections,
-            image_filename=output["filename"],
-            detections=output["detections"],
-            annotated_image_filename=output["annotated_image_filename"],
-        )
+        if save_history:
+            await run_in_threadpool(
+                history_db.record_detections,
+                image_filename=output["filename"],
+                detections=output["detections"],
+                annotated_image_filename=output["annotated_image_filename"],
+            )
         return DetectionResponse(**output)
     except InvalidImageError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
