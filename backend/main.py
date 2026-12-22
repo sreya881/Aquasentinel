@@ -188,8 +188,13 @@ async def detect_objects(
         le=1.0,
         description="Minimum confidence threshold for detections (default 0.25).",
     ),
+    mode: str = Query(
+        default="all",
+        pattern="^(all|items|debris)$",
+        description="Which models to run: 'all' (23 classes), 'items' (4 classes), or 'debris' (19 classes).",
+    ),
 ) -> DetectionResponse:
-    """Run YOLOv8 marine debris detection on an uploaded image."""
+    """Run YOLOv8 detection on an uploaded image (both 4-class and 19-class debris models by default)."""
     validate_upload_metadata(file)
     content = await read_upload_in_chunks(file)
 
@@ -200,6 +205,7 @@ async def detect_objects(
             image_bytes=content,
             filename=file.filename or "upload.jpg",
             conf=conf,
+            mode=mode,
         )
         await run_in_threadpool(
             history_db.record_detections,

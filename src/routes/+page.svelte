@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Empty from '#lib/components/ui/empty/index.js';
 	import * as Table from '#lib/components/ui/table/index.js';
 	import * as ToggleGroup from '#lib/components/ui/toggle-group/index.js';
@@ -25,6 +26,7 @@
 	import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
 	import CompassIcon from '@lucide/svelte/icons/compass';
 	import GaugeIcon from '@lucide/svelte/icons/gauge';
+	import ImageOffIcon from '@lucide/svelte/icons/image-off';
 	import LightbulbIcon from '@lucide/svelte/icons/lightbulb';
 	import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
 	import MoonIcon from '@lucide/svelte/icons/moon';
@@ -116,6 +118,40 @@
 	let historyTotal = $state(0);
 	let isLoadingHistory = $state(false);
 	let historyError = $state<string | null>(null);
+	let selectedHistoryRecord = $state<ApiHistoryRecord | null>(null);
+	let historyDialogOpen = $state(false);
+	let failedHistoryImages = $state<Record<string, boolean>>({});
+
+	function getHistoryImageUrl(filename: string | null): string | null {
+		if (!filename || failedHistoryImages[filename]) return null;
+		return `${API_BASE_URL}/results/${encodeURIComponent(filename)}`;
+	}
+
+	function markHistoryImageFailed(filename: string | null) {
+		if (!filename) return;
+		failedHistoryImages = { ...failedHistoryImages, [filename]: true };
+	}
+
+	function openHistoryModal(record: ApiHistoryRecord) {
+		selectedHistoryRecord = record;
+		historyDialogOpen = true;
+	}
+
+	// Group all detections that belong to the same stored image upload.
+	const selectedHistoryDetections = $derived.by(() => {
+		const selected = selectedHistoryRecord;
+		if (!selected) return [];
+		if (!selected.annotated_image_filename) return [selected];
+		return historyRecords.filter(
+			(r) => r.annotated_image_filename === selected.annotated_image_filename
+		);
+	});
+
+	const selectedHistoryImageUrl = $derived.by(() => {
+		const filename = selectedHistoryRecord?.annotated_image_filename ?? null;
+		if (!filename || failedHistoryImages[filename]) return null;
+		return getHistoryImageUrl(filename);
+	});
 
 	// Uploaded image YOLOv8 detection state
 	let fileInputEl = $state<HTMLInputElement | null>(null);
@@ -124,6 +160,7 @@
 	let uploadedFilename = $state<string | null>(null);
 	let lastDetectionCount = $state<number | null>(null);
 	let detectionError = $state<string | null>(null);
+	let detectionMode = $state<'all' | 'items' | 'debris'>('all');
 
 	// 6 Thrusters: 2 Forward/Backward, 2 Left/Right, 2 Up/Down
 	const thrusterPairs = $derived.by(() => {
@@ -263,7 +300,7 @@
 		formData.append('file', file);
 
 		try {
-			const response = await fetch(`${API_BASE_URL}/detect`, {
+			const response = await fetch(`${API_BASE_URL}/detect?mode=${detectionMode}`, {
 				method: 'POST',
 				body: formData
 			});
@@ -506,7 +543,7 @@
 									</Empty.Media>
 									<Empty.Title>Running YOLOv8 Detection</Empty.Title>
 									<Empty.Description>
-										Analyzing {uploadedFilename ?? 'uploaded image'} with best.pt on the backend...
+										Analyzing {uploadedFilename ?? 'uploaded image'} with YOLOv8 ({detectionMode === 'all' ? '23 classes' : detectionMode === 'items' ? '4 classes' : '19 debris classes'})...
 									</Empty.Description>
 								</Empty.Header>
 							</Empty.Root>
@@ -567,10 +604,22 @@
 				</Card.Content>
 
 				<Card.Footer class="flex flex-wrap items-center justify-between gap-3 border-t">
-					<ToggleGroup.Root type="single" variant="outline" size="sm" bind:value={feedMode}>
-						<ToggleGroup.Item value="raw">Raw</ToggleGroup.Item>
-						<ToggleGroup.Item value="enhanced">Enhanced</ToggleGroup.Item>
-					</ToggleGroup.Root>
+					<div class="flex flex-wrap items-center gap-2">
+						<ToggleGroup.Root type="single" variant="outline" size="sm" bind:value={feedMode}>
+							<ToggleGroup.Item value="raw">Raw</ToggleGroup.Item>
+							<ToggleGroup.Item value="enhanced">Enhanced</ToggleGroup.Item>
+						</ToggleGroup.Root>
+						<ToggleGroup.Root
+							type="single"
+							variant="outline"
+							size="sm"
+							bind:value={detectionMode}
+						>
+							<ToggleGroup.Item value="all">All (23)</ToggleGroup.Item>
+							<ToggleGroup.Item value="items">Items (4)</ToggleGroup.Item>
+							<ToggleGroup.Item value="debris">Debris (19)</ToggleGroup.Item>
+						</ToggleGroup.Root>
+					</div>
 
 					<div class="flex flex-wrap items-center gap-4">
 						<label class="flex items-center gap-2 text-xs font-medium">
@@ -873,34 +922,153 @@
 						</Empty.Header>
 					</Empty.Root>
 				{:else}
-					<Table.Root>
-						<Table.Header>
-							<Table.Row>
-								<Table.Head>Time</Table.Head>
-								<Table.Head>Object</Table.Head>
-								<Table.Head>Confidence</Table.Head>
-								<Table.Head class="text-right">Image</Table.Head>
-							</Table.Row>
-						</Table.Header>
-						<Table.Body>
-							{#each historyRecords as row (row.id)}
+					<div class="overflow-x-auto">
+						<Table.Root>
+							<Table.Header>
 								<Table.Row>
-									<Table.Cell class="text-muted-foreground font-mono text-xs">
-										{formatTimestamp(row.timestamp)}
-									</Table.Cell>
-									<Table.Cell class="font-medium">{row.object_name}</Table.Cell>
-									<Table.Cell class="font-mono text-xs">
-										{(row.confidence * 100).toFixed(1)}%
-									</Table.Cell>
-									<Table.Cell class="text-right font-mono text-xs">
-										{row.image_filename}
-									</Table.Cell>
+									<Table.Head class="w-20">Image</Table.Head>
+									<Table.Head>Time</Table.Head>
+									<Table.Head>Object</Table.Head>
+									<Table.Head>Confidence</Table.Head>
+									<Table.Head class="text-right">Filename</Table.Head>
 								</Table.Row>
-							{/each}
-						</Table.Body>
-					</Table.Root>
+							</Table.Header>
+							<Table.Body>
+								{#each historyRecords as row (row.id)}
+									<Table.Row
+										class="hover:bg-muted/60 cursor-pointer transition-colors"
+										onclick={() => openHistoryModal(row)}
+										onkeydown={(e) => {
+											if (e.key === 'Enter' || e.key === ' ') {
+												e.preventDefault();
+												openHistoryModal(row);
+											}
+										}}
+										tabindex={0}
+										role="button"
+										aria-label="Inspect detection for {row.object_name} in {row.image_filename}"
+									>
+										<Table.Cell class="py-2">
+											{#if getHistoryImageUrl(row.annotated_image_filename)}
+												<img
+													src={getHistoryImageUrl(row.annotated_image_filename)}
+													alt="Detection thumbnail for {row.image_filename}"
+													loading="lazy"
+													class="bg-muted h-10 w-14 shrink-0 rounded border object-cover"
+													onerror={() => markHistoryImageFailed(row.annotated_image_filename)}
+												/>
+											{:else}
+												<div
+													class="bg-muted text-muted-foreground flex h-10 w-14 shrink-0 items-center justify-center rounded border"
+													title="Stored image unavailable"
+												>
+													<ImageOffIcon class="size-4" />
+												</div>
+											{/if}
+										</Table.Cell>
+										<Table.Cell class="text-muted-foreground font-mono text-xs whitespace-nowrap">
+											{formatTimestamp(row.timestamp)}
+										</Table.Cell>
+										<Table.Cell class="font-medium whitespace-nowrap">{row.object_name}</Table.Cell>
+										<Table.Cell class="font-mono text-xs whitespace-nowrap">
+											{(row.confidence * 100).toFixed(1)}%
+										</Table.Cell>
+										<Table.Cell class="max-w-[240px] truncate text-right font-mono text-xs">
+											{row.image_filename}
+										</Table.Cell>
+									</Table.Row>
+								{/each}
+							</Table.Body>
+						</Table.Root>
+					</div>
 				{/if}
 			</Card.Content>
 		</Card.Root>
 	</main>
+
+	<!-- DETECTION HISTORY IMAGE POPUP / MODAL -->
+	<Dialog.Root bind:open={historyDialogOpen}>
+		<Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+			{#if selectedHistoryRecord}
+				<Dialog.Header>
+					<Dialog.Title>Detection Details</Dialog.Title>
+					<Dialog.Description>
+						Stored annotated result image and detection metadata
+					</Dialog.Description>
+				</Dialog.Header>
+
+				<div class="grid grid-cols-1 gap-4 md:grid-cols-5">
+					<div class="md:col-span-3">
+						<div
+							class="bg-muted/40 flex min-h-48 items-center justify-center overflow-hidden rounded-lg border"
+						>
+							{#if selectedHistoryImageUrl}
+								<img
+									src={selectedHistoryImageUrl}
+									alt="Full annotated detection image for {selectedHistoryRecord.image_filename}"
+									class="max-h-[60vh] w-full bg-black/90 object-contain"
+									onerror={() =>
+										markHistoryImageFailed(selectedHistoryRecord?.annotated_image_filename ?? null)}
+								/>
+							{:else}
+								<div class="text-muted-foreground flex flex-col items-center gap-2 p-8 text-xs">
+									<ImageOffIcon class="size-6" />
+									<span>Stored image unavailable</span>
+								</div>
+							{/if}
+						</div>
+					</div>
+
+					<div class="flex flex-col gap-4 md:col-span-2">
+						<div class="flex flex-col gap-2">
+							<p class="text-muted-foreground text-xs font-medium uppercase tracking-wide">
+								Detected Objects ({selectedHistoryDetections.length})
+							</p>
+							<div class="flex flex-col gap-2">
+								{#each selectedHistoryDetections as det (det.id)}
+									<div
+										class="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+									>
+										<span class="font-medium">{det.object_name}</span>
+										<Badge variant="secondary" class="font-mono">
+											{(det.confidence * 100).toFixed(1)}%
+										</Badge>
+									</div>
+								{/each}
+							</div>
+						</div>
+
+						<Separator />
+
+						<div class="flex flex-col gap-3 text-xs">
+							<div>
+								<p class="text-muted-foreground font-medium">Upload Filename</p>
+								<p class="mt-0.5 font-mono break-all">
+									{selectedHistoryRecord.image_filename}
+								</p>
+							</div>
+							<div>
+								<p class="text-muted-foreground font-medium">Detection Timestamp</p>
+								<p class="mt-0.5 font-mono">
+									{formatTimestamp(selectedHistoryRecord.timestamp)}
+								</p>
+							</div>
+							<p class="text-muted-foreground text-[11px] leading-relaxed">
+								Showing the stored annotated result image (the backend does not save separate
+								unannotated originals).
+							</p>
+						</div>
+					</div>
+				</div>
+
+				<Dialog.Footer>
+					<Dialog.Close>
+						{#snippet child({ props })}
+							<Button variant="outline" size="sm" {...props}>Close</Button>
+						{/snippet}
+					</Dialog.Close>
+				</Dialog.Footer>
+			{/if}
+		</Dialog.Content>
+	</Dialog.Root>
 </div>
