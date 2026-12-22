@@ -829,8 +829,9 @@
 						<p
 							class="bg-muted/50 text-muted-foreground rounded-md border px-3 py-1.5 text-[11px]"
 						>
-							<strong>Webcam (COCO):</strong> General-purpose pretrained YOLOv8n model (ordinary
-							person, bottle, cell phone, etc.) — not an AquaSentinel underwater-trained model.
+							<strong>Webcam (COCO):</strong> General-purpose pretrained YOLOv8n + OpenCV YuNet face
+							detector (full body, upper body, close-up face-only → <code>person</code>; plus bottle,
+							cell phone, etc.) — not an AquaSentinel underwater-trained model.
 						</p>
 					{/if}
 				</Card.Content>

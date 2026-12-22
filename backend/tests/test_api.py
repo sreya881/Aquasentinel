@@ -411,6 +411,34 @@ def test_health_reports_models_modes_and_default_confidence(client: TestClient):
     assert data["models"]["items_4class"]["loaded"] is True
     assert data["models"]["debris_19class"]["loaded"] is True
     assert data["models"]["webcam_coco"]["loaded"] is True
+    assert data["models"]["webcam_face"]["loaded"] is True
+
+
+def test_merge_coco_and_face_detections_deduplicates_and_keeps_face_only():
+    from detector import merge_coco_and_face_detections
+
+    # 1. Single face inside a COCO person box -> keep only COCO person (no duplicate)
+    coco = [{"class_id": 0, "class_name": "person", "confidence": 0.88, "bbox": {"x1": 100.0, "y1": 50.0, "x2": 300.0, "y2": 450.0}}]
+    face_inside = [{"class_id": 0, "class_name": "person", "confidence": 0.94, "bbox": {"x1": 160.0, "y1": 70.0, "x2": 230.0, "y2": 150.0}}]
+    merged = merge_coco_and_face_detections(coco, face_inside)
+    assert len(merged) == 1
+    assert merged[0]["confidence"] == 0.88
+
+    # 2. Close-up face with NO COCO person -> keep face mapped as `person`
+    face_only = [{"class_id": 0, "class_name": "person", "confidence": 0.91, "bbox": {"x1": 20.0, "y1": 20.0, "x2": 200.0, "y2": 220.0}}]
+    merged2 = merge_coco_and_face_detections([], face_only)
+    assert len(merged2) == 1
+    assert merged2[0]["class_name"] == "person"
+    assert merged2[0]["confidence"] == 0.91
+
+    # 3. Two faces inside ONE merged COCO person box -> expose each face separately as `person`
+    two_faces = [
+        {"class_id": 0, "class_name": "person", "confidence": 0.92, "bbox": {"x1": 120.0, "y1": 70.0, "x2": 180.0, "y2": 140.0}},
+        {"class_id": 0, "class_name": "person", "confidence": 0.89, "bbox": {"x1": 210.0, "y1": 75.0, "x2": 270.0, "y2": 145.0}},
+    ]
+    merged3 = merge_coco_and_face_detections(coco, two_faces)
+    assert len(merged3) == 2
+    assert all(d["class_name"] == "person" for d in merged3)
 
 
 def test_suppress_debris_overlaps_removes_conflicting_generic_box():

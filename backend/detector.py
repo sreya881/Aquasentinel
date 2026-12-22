@@ -24,6 +24,11 @@ DEBRIS_MODEL_PATH = Path(os.getenv("AQUASENTINEL_DEBRIS_MODEL_PATH") or str(BACK
 COCO_MODEL_PATH = Path(
     os.getenv("AQUASENTINEL_COCO_MODEL_PATH") or str(BASE_DIR / "models" / "yolov8n_coco.pt")
 )
+# Lightweight pretrained OpenCV YuNet face detector (used only inside Webcam (COCO) mode).
+FACE_MODEL_PATH = Path(
+    os.getenv("AQUASENTINEL_FACE_MODEL_PATH")
+    or str(BASE_DIR / "models" / "face_detection_yunet_2023mar.onnx")
+)
 DUAL_MODEL_ENABLED = (
     os.getenv("AQUASENTINEL_DUAL_MODEL", "1").strip().lower() not in {"0", "false", "no"}
     and MODEL_PATH.resolve() != DEBRIS_MODEL_PATH.resolve()
@@ -51,6 +56,8 @@ PRIMARY_BOX_COLORS = {
 }
 DEBRIS_BOX_COLOR = (0, 140, 255)   # marine debris (amber-orange)
 COCO_BOX_COLOR = (230, 120, 255)   # general-purpose pretrained COCO (violet)
+FACE_BOX_COLOR = (80, 230, 255)    # face-based person detection in COCO mode (bright yellow-cyan)
+FACE_CONTAIN_THRESHOLD = 0.65
 
 
 class InvalidImageError(ValueError):
@@ -140,6 +147,73 @@ def suppress_debris_overlaps(
     return kept
 
 
+def _containment_ratio(inner: dict[str, float], outer: dict[str, float]) -> float:
+    """Fraction of `inner` box area covered by `outer` box."""
+    ix1 = max(inner["x1"], outer["x1"])
+    iy1 = max(inner["y1"], outer["y1"])
+    ix2 = min(inner["x2"], outer["x2"])
+    iy2 = min(inner["y2"], outer["y2"])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0.0:
+        return 0.0
+    area_inner = max(0.0, inner["x2"] - inner["x1"]) * max(0.0, inner["y2"] - inner["y1"])
+    return inter / area_inner if area_inner > 0.0 else 0.0
+
+
+def merge_coco_and_face_detections(
+    coco_dets: list[dict[str, Any]],
+    face_dets: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Combine COCO detections with YuNet face detections (mapped to `person`) without duplicates.
+
+    - If a single face sits inside a COCO `person` box (>= 65% contained), keep only the COCO box.
+    - If two or more faces sit inside one merged COCO `person` box, keep each individual face box
+      and drop the merged `person` box so every visible face is counted separately as `person`.
+    - Faces outside all COCO `person` boxes (e.g. close-up face-only shots) are kept as `person`.
+    """
+    if not face_dets:
+        return coco_dets
+
+    person_indices = [i for i, d in enumerate(coco_dets) if d["class_name"] == "person"]
+    faces_per_person: dict[int, list[int]] = {pi: [] for pi in person_indices}
+    face_matched_person: dict[int, list[int]] = {fi: [] for fi in range(len(face_dets))}
+
+    for fi, fd in enumerate(face_dets):
+        # Assign each face to the smallest COCO `person` box that contains it (>= 65%)
+        # so a background person's face isn't falsely claimed by a larger foreground box.
+        candidates = []
+        for pi in person_indices:
+            pb = coco_dets[pi]["bbox"]
+            if _containment_ratio(fd["bbox"], pb) >= FACE_CONTAIN_THRESHOLD:
+                area = max(0.0, pb["x2"] - pb["x1"]) * max(0.0, pb["y2"] - pb["y1"])
+                candidates.append((area, pi))
+        if candidates:
+            _, best_pi = min(candidates, key=lambda t: t[0])
+            faces_per_person[best_pi].append(fi)
+            face_matched_person[fi].append(best_pi)
+
+    drop_person_indices: set[int] = set()
+    kept_face_indices: set[int] = set()
+
+    for pi, fis in faces_per_person.items():
+        if len(fis) >= 2:
+            # Merged person box covers multiple faces -> expose each face separately as `person`.
+            drop_person_indices.add(pi)
+            kept_face_indices.update(fis)
+
+    for fi, pis in face_matched_person.items():
+        if not pis:
+            # Close-up / face-only detection missed by COCO body detector -> keep as `person`.
+            kept_face_indices.add(fi)
+        elif any(pi in drop_person_indices for pi in pis):
+            kept_face_indices.add(fi)
+
+    merged = [d for i, d in enumerate(coco_dets) if i not in drop_person_indices]
+    for fi in sorted(kept_face_indices):
+        merged.append(face_dets[fi])
+    return merged
+
+
 def _draw_detection(
     canvas: np.ndarray,
     bbox: dict[str, float],
@@ -182,6 +256,7 @@ class AquaSentinelDetector:
         model_path: Path = MODEL_PATH,
         debris_model_path: Path = DEBRIS_MODEL_PATH,
         coco_model_path: Path = COCO_MODEL_PATH,
+        face_model_path: Path = FACE_MODEL_PATH,
         results_dir: Path = RESULTS_DIR,
         imgsz: int = DEFAULT_IMAGE_SIZE,
         debris_imgsz: int = DEBRIS_IMAGE_SIZE,
@@ -191,6 +266,7 @@ class AquaSentinelDetector:
         self.model_path = Path(model_path)
         self.debris_model_path = Path(debris_model_path)
         self.coco_model_path = Path(coco_model_path)
+        self.face_model_path = Path(face_model_path)
         self.results_dir = Path(results_dir)
         self.imgsz = imgsz
         self.debris_imgsz = debris_imgsz
@@ -200,6 +276,7 @@ class AquaSentinelDetector:
         self.model: YOLO | None = None
         self.debris_model: YOLO | None = None
         self.coco_model: YOLO | None = None
+        self.face_detector: Any = None
         # Guard shared model.predict() calls when multiple requests run in worker threads.
         self._predict_lock = threading.Lock()
 
@@ -268,10 +345,17 @@ class AquaSentinelDetector:
                 "imgsz": self.coco_imgsz,
                 "description": "General-purpose pretrained COCO YOLOv8n (not underwater-trained)",
             },
+            "webcam_face": {
+                "name": self.face_model_path.name,
+                "loaded": self.face_detector is not None,
+                "class_count": 1 if self.face_detector is not None else 0,
+                "imgsz": 0,
+                "description": "OpenCV YuNet pretrained face detector (Webcam COCO mode, mapped to person)",
+            },
         }
 
     def load(self) -> None:
-        """Load the primary 4-class, secondary 19-class debris, and optional COCO webcam models."""
+        """Load the primary 4-class, secondary 19-class debris, COCO webcam, and YuNet face models."""
         if not self.model_path.exists():
             raise FileNotFoundError(f"Model file not found: {self.model_path}")
         self.model = YOLO(str(self.model_path))
@@ -285,6 +369,58 @@ class AquaSentinelDetector:
             self.coco_model = YOLO(str(self.coco_model_path))
         else:
             self.coco_model = None
+
+        if self.face_model_path.exists() and hasattr(cv2, "FaceDetectorYN"):
+            self.face_detector = cv2.FaceDetectorYN.create(
+                model=str(self.face_model_path),
+                config="",
+                input_size=(640, 480),
+                score_threshold=DEFAULT_CONFIDENCE,
+                nms_threshold=0.3,
+                top_k=5000,
+            )
+        else:
+            self.face_detector = None
+
+    def _run_face_detector(
+        self,
+        image: np.ndarray,
+        conf: float,
+    ) -> list[dict[str, Any]]:
+        if self.face_detector is None:
+            return []
+        h, w = image.shape[:2]
+        if w <= 0 or h <= 0:
+            return []
+        self.face_detector.setInputSize((w, h))
+        self.face_detector.setScoreThreshold(float(conf))
+        _, faces = self.face_detector.detect(image)
+        if faces is None or len(faces) == 0:
+            return []
+
+        found: list[dict[str, Any]] = []
+        for face in faces:
+            fx, fy, fw, fh = (float(v) for v in face[:4])
+            score = float(face[14])
+            if fw <= 1.0 or fh <= 1.0:
+                continue
+            x1 = round(max(0.0, fx), 2)
+            y1 = round(max(0.0, fy), 2)
+            x2 = round(min(float(w), fx + fw), 2)
+            y2 = round(min(float(h), fy + fh), 2)
+            if x2 <= x1 or y2 <= y1:
+                continue
+            found.append(
+                {
+                    "class_id": 0,  # Same class ID as COCO `person`.
+                    "class_name": "person",
+                    "confidence": round(max(0.0, min(1.0, score)), 4),
+                    "bbox": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
+                    "_color": FACE_BOX_COLOR,
+                    "_label_prefix": "person (face)",
+                }
+            )
+        return found
 
     def _run_model(
         self,
@@ -366,7 +502,7 @@ class AquaSentinelDetector:
             with self._predict_lock:
                 if selected_mode == "coco":
                     assert self.coco_model is not None
-                    kept_dets = self._run_model(
+                    coco_dets = self._run_model(
                         model=self.coco_model,
                         image=image,
                         imgsz=self.coco_imgsz,
@@ -374,6 +510,8 @@ class AquaSentinelDetector:
                         id_offset=0,
                         color_for_class=lambda _cid: COCO_BOX_COLOR,
                     )
+                    face_dets = self._run_face_detector(image=image, conf=conf)
+                    kept_dets = merge_coco_and_face_detections(coco_dets, face_dets)
                 else:
                     primary_dets: list[dict[str, Any]] = []
                     debris_dets: list[dict[str, Any]] = []
@@ -408,7 +546,8 @@ class AquaSentinelDetector:
             # Draw only kept (non-suppressed) detections onto the annotated image.
             detections: list[dict[str, Any]] = []
             for det in kept_dets:
-                label = f"{det['class_name']} {det['confidence'] * 100:.0f}%"
+                prefix = det.get("_label_prefix", det["class_name"])
+                label = f"{prefix} {det['confidence'] * 100:.0f}%"
                 _draw_detection(annotated, det["bbox"], label, det["_color"])
                 detections.append(
                     {
