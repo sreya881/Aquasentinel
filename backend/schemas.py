@@ -3,14 +3,34 @@
 from pydantic import BaseModel, Field
 
 
+class ModelInfo(BaseModel):
+    name: str = Field(description="Model filename.")
+    loaded: bool = Field(description="Whether this model is loaded and ready.")
+    class_count: int = Field(description="Number of object classes supported.")
+    imgsz: int = Field(description="Inference image size.")
+    description: str = Field(description="Short description of model purpose.")
+
+
 class HealthResponse(BaseModel):
     status: str = Field(description="Overall backend status: 'ok' or 'degraded'.")
-    model_loaded: bool = Field(description="Whether the YOLOv8 model is loaded and ready.")
-    model_name: str = Field(description="Filename of the YOLOv8 weights file.")
+    model_loaded: bool = Field(description="Whether the primary YOLOv8 model is loaded and ready.")
+    model_name: str = Field(description="Filename of the primary YOLOv8 weights file.")
     device: str = Field(description="Inference device ('cuda:0' or 'cpu').")
     classes: list[str] = Field(
         default_factory=list,
-        description="Object class names supported by the loaded model.",
+        description="Object class names supported by the combined underwater models.",
+    )
+    default_confidence: float = Field(
+        default=0.5,
+        description="Default confidence threshold applied by /detect when omitted.",
+    )
+    modes: list[str] = Field(
+        default_factory=list,
+        description="Available detection modes for POST /detect?mode=...",
+    )
+    models: dict[str, ModelInfo] = Field(
+        default_factory=dict,
+        description="Status details for each configured detection model.",
     )
 
 

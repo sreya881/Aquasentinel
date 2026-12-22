@@ -171,7 +171,41 @@
 	let uploadedFilename = $state<string | null>(null);
 	let lastDetectionCount = $state<number | null>(null);
 	let detectionError = $state<string | null>(null);
-	let detectionMode = $state<'all' | 'items' | 'debris'>('all');
+	let detectionMode = $state<'all' | 'items' | 'debris' | 'coco'>('all');
+	let confidenceThreshold = $state(0.5);
+
+	function modeLabel(mode: 'all' | 'items' | 'debris' | 'coco'): string {
+		if (mode === 'all') return 'All (23)';
+		if (mode === 'items') return 'Items (4)';
+		if (mode === 'debris') return 'Debris (19)';
+		return 'Webcam (COCO)';
+	}
+
+	function handleModeChange(nextValue: string) {
+		if (!nextValue) return;
+		const nextMode = nextValue as 'all' | 'items' | 'debris' | 'coco';
+		if (nextMode === detectionMode) return;
+		detectionMode = nextMode;
+
+		// Immediately clear stale live frame results so old boxes never show under the new mode.
+		if (liveLoopTimer !== null) {
+			clearTimeout(liveLoopTimer);
+			liveLoopTimer = null;
+		}
+		if (liveAbortController) {
+			liveAbortController.abort();
+			liveAbortController = null;
+		}
+		liveFrameBusy = false;
+		liveAnnotatedUrl = null;
+		liveDetections = [];
+		liveDetectError = null;
+		liveUpdatedAt = null;
+
+		if (liveLoopActive && cameraOn && !cameraError) {
+			void runLiveDetectionFrame();
+		}
+	}
 
 	// 6 Thrusters: 2 Forward/Backward, 2 Left/Right, 2 Up/Down
 	const thrusterPairs = $derived.by(() => {
@@ -317,7 +351,7 @@
 			formData.append('file', blob, 'webcam_frame.jpg');
 
 			const response = await fetch(
-				`${API_BASE_URL}/detect?mode=${modeForFrame}&save_history=false`,
+				`${API_BASE_URL}/detect?mode=${modeForFrame}&conf=${confidenceThreshold.toFixed(2)}&save_history=false`,
 				{
 					method: 'POST',
 					body: formData,
@@ -337,7 +371,7 @@
 			}
 
 			const data = (await response.json()) as ApiDetectionResponse;
-			if (!liveLoopActive || !cameraOn) return;
+			if (!liveLoopActive || !cameraOn || modeForFrame !== detectionMode) return;
 
 			liveAnnotatedUrl = `${API_BASE_URL}${data.annotated_image_url}?t=${Date.now()}`;
 			liveDetections = data.detections;
@@ -444,10 +478,13 @@
 		formData.append('file', file);
 
 		try {
-			const response = await fetch(`${API_BASE_URL}/detect?mode=${detectionMode}`, {
-				method: 'POST',
-				body: formData
-			});
+			const response = await fetch(
+				`${API_BASE_URL}/detect?mode=${detectionMode}&conf=${confidenceThreshold.toFixed(2)}`,
+				{
+					method: 'POST',
+					body: formData
+				}
+			);
 
 			if (!response.ok) {
 				let message = `Detection failed (HTTP ${response.status}).`;
@@ -687,7 +724,7 @@
 									</Empty.Media>
 									<Empty.Title>Running YOLOv8 Detection</Empty.Title>
 									<Empty.Description>
-										Analyzing {uploadedFilename ?? 'uploaded image'} with YOLOv8 ({detectionMode === 'all' ? '23 classes' : detectionMode === 'items' ? '4 classes' : '19 debris classes'})...
+										Analyzing {uploadedFilename ?? 'uploaded image'} with {modeLabel(detectionMode)} at conf {confidenceThreshold.toFixed(2)}...
 									</Empty.Description>
 								</Empty.Header>
 							</Empty.Root>
@@ -723,13 +760,7 @@
 							{/if}
 							<div class="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2">
 								<Badge variant="default">LIVE</Badge>
-								<Badge variant="secondary">
-									{detectionMode === 'all'
-										? 'All (23)'
-										: detectionMode === 'items'
-											? 'Items (4)'
-											: 'Debris (19)'}
-								</Badge>
+								<Badge variant="secondary">{modeLabel(detectionMode)}</Badge>
 								{#if showBoxes}
 									<Badge variant="outline">
 										{liveFrameBusy ? 'Detecting…' : `${liveDetections.length} detected`}
@@ -794,35 +825,65 @@
 							{/if}
 						</div>
 					{/if}
+					{#if detectionMode === 'coco'}
+						<p
+							class="bg-muted/50 text-muted-foreground rounded-md border px-3 py-1.5 text-[11px]"
+						>
+							<strong>Webcam (COCO):</strong> General-purpose pretrained YOLOv8n model (ordinary
+							person, bottle, cell phone, etc.) — not an AquaSentinel underwater-trained model.
+						</p>
+					{/if}
 				</Card.Content>
 
-				<Card.Footer class="flex flex-wrap items-center justify-between gap-3 border-t">
-					<div class="flex flex-wrap items-center gap-2">
-						<ToggleGroup.Root type="single" variant="outline" size="sm" bind:value={feedMode}>
-							<ToggleGroup.Item value="raw">Raw</ToggleGroup.Item>
-							<ToggleGroup.Item value="enhanced">Enhanced</ToggleGroup.Item>
-						</ToggleGroup.Root>
-						<ToggleGroup.Root
-							type="single"
-							variant="outline"
-							size="sm"
-							bind:value={detectionMode}
-						>
-							<ToggleGroup.Item value="all">All (23)</ToggleGroup.Item>
-							<ToggleGroup.Item value="items">Items (4)</ToggleGroup.Item>
-							<ToggleGroup.Item value="debris">Debris (19)</ToggleGroup.Item>
-						</ToggleGroup.Root>
+				<Card.Footer class="flex flex-col gap-3 border-t">
+					<div class="flex w-full flex-wrap items-center justify-between gap-3">
+						<div class="flex flex-wrap items-center gap-2">
+							<ToggleGroup.Root type="single" variant="outline" size="sm" bind:value={feedMode}>
+								<ToggleGroup.Item value="raw">Raw</ToggleGroup.Item>
+								<ToggleGroup.Item value="enhanced">Enhanced</ToggleGroup.Item>
+							</ToggleGroup.Root>
+							<ToggleGroup.Root
+								type="single"
+								variant="outline"
+								size="sm"
+								value={detectionMode}
+								onValueChange={handleModeChange}
+							>
+								<ToggleGroup.Item value="all">All (23)</ToggleGroup.Item>
+								<ToggleGroup.Item value="items">Items (4)</ToggleGroup.Item>
+								<ToggleGroup.Item value="debris">Debris (19)</ToggleGroup.Item>
+								<ToggleGroup.Item value="coco">Webcam (COCO)</ToggleGroup.Item>
+							</ToggleGroup.Root>
+						</div>
+
+						<div class="flex flex-wrap items-center gap-4">
+							<label class="flex items-center gap-2 text-xs font-medium">
+								<Switch size="sm" bind:checked={showBoxes} />
+								YOLO Boxes
+							</label>
+							<Button variant="outline" size="sm" onclick={captureSnapshot}>
+								<CameraIcon data-icon="inline-start" />
+								Snapshot
+							</Button>
+						</div>
 					</div>
 
-					<div class="flex flex-wrap items-center gap-4">
-						<label class="flex items-center gap-2 text-xs font-medium">
-							<Switch size="sm" bind:checked={showBoxes} />
-							YOLO Boxes
-						</label>
-						<Button variant="outline" size="sm" onclick={captureSnapshot}>
-							<CameraIcon data-icon="inline-start" />
-							Snapshot
-						</Button>
+					<div class="flex w-full flex-wrap items-center gap-3">
+						<span class="text-xs font-medium whitespace-nowrap">
+							Confidence: <span class="font-mono">{confidenceThreshold.toFixed(2)}</span>
+						</span>
+						<div class="min-w-36 flex-1 max-w-xs">
+							<Slider
+								type="single"
+								bind:value={confidenceThreshold}
+								min={0.1}
+								max={0.95}
+								step={0.05}
+							/>
+						</div>
+						<span class="text-muted-foreground text-[11px]">
+							Default 0.50 (lower to catch fainter objects, raise to reduce false positives)
+						</span>
 					</div>
 				</Card.Footer>
 			</Card.Root>

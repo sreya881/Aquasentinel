@@ -1,4 +1,4 @@
-"""YOLOv8 inference helper supporting AquaSentinel's 4-class and 19-class debris models."""
+"""YOLOv8 inference helper supporting AquaSentinel's 4-class, 19-class debris, and COCO webcam models."""
 
 from pathlib import Path
 import os
@@ -15,11 +15,15 @@ from ultralytics import YOLO
 BASE_DIR = Path(__file__).resolve().parent
 # Original 19-class marine debris model preserved untouched at backend/best.pt.
 BACKUP_MODEL_PATH = BASE_DIR / "best.pt"
-# Primary 4-class model (phone, jewelry, glasses, human_body).
+# Primary 4-class underwater model (phone, jewelry, glasses, human_body).
 DEFAULT_MODEL_PATH = BASE_DIR / "models" / "best.pt"
 MODEL_PATH = Path(os.getenv("AQUASENTINEL_MODEL_PATH") or str(DEFAULT_MODEL_PATH))
-# Secondary 19-class debris model (enabled automatically unless overridden off).
+# Secondary 19-class marine debris model.
 DEBRIS_MODEL_PATH = Path(os.getenv("AQUASENTINEL_DEBRIS_MODEL_PATH") or str(BACKUP_MODEL_PATH))
+# Optional general-purpose pretrained COCO model for indoor/webcam demos (not underwater-trained).
+COCO_MODEL_PATH = Path(
+    os.getenv("AQUASENTINEL_COCO_MODEL_PATH") or str(BASE_DIR / "models" / "yolov8n_coco.pt")
+)
 DUAL_MODEL_ENABLED = (
     os.getenv("AQUASENTINEL_DUAL_MODEL", "1").strip().lower() not in {"0", "false", "no"}
     and MODEL_PATH.resolve() != DEBRIS_MODEL_PATH.resolve()
@@ -28,18 +32,25 @@ RESULTS_DIR = BASE_DIR / "results"
 
 DEFAULT_IMAGE_SIZE = int(os.getenv("AQUASENTINEL_IMGSZ") or "416")
 DEBRIS_IMAGE_SIZE = int(os.getenv("AQUASENTINEL_DEBRIS_IMGSZ") or "640")
-DEFAULT_CONFIDENCE = 0.25
+COCO_IMAGE_SIZE = int(os.getenv("AQUASENTINEL_COCO_IMGSZ") or "640")
+DEFAULT_CONFIDENCE = 0.50
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-ALLOWED_MODES = {"all", "items", "debris"}
+ALLOWED_MODES = {"all", "items", "debris", "coco"}
 
-# Distinct BGR box colors: primary 4-class (bright cyan/green/gold/red), debris 19-class (orange).
+# Generic debris labels that can collide with specific 4-class items (e.g. phone vs Plastic_Debris).
+GENERIC_DEBRIS_LABELS = {"Metal_Debris", "Plastic_Debris", "Plastic_Bag", "Packaging_Bag"}
+GENERIC_SUPPRESS_IOU = 0.50
+CONFLICT_SUPPRESS_IOU = 0.65
+
+# Distinct BGR box colors.
 PRIMARY_BOX_COLORS = {
     0: (255, 200, 0),   # phone (cyan-blue)
     1: (0, 215, 255),   # jewelry (gold)
     2: (100, 255, 80),  # glasses (bright green)
     3: (60, 80, 255),   # human_body (coral-red)
 }
-DEBRIS_BOX_COLOR = (0, 140, 255)  # marine debris (amber-orange)
+DEBRIS_BOX_COLOR = (0, 140, 255)   # marine debris (amber-orange)
+COCO_BOX_COLOR = (230, 120, 255)   # general-purpose pretrained COCO (violet)
 
 
 class InvalidImageError(ValueError):
@@ -84,19 +95,61 @@ def _names_list(model: YOLO | None) -> list[str]:
     return [str(n) for n in names]
 
 
+def _box_iou(a: dict[str, float], b: dict[str, float]) -> float:
+    """Compute IoU between two {x1, y1, x2, y2} bounding boxes."""
+    ix1 = max(a["x1"], b["x1"])
+    iy1 = max(a["y1"], b["y1"])
+    ix2 = min(a["x2"], b["x2"])
+    iy2 = min(a["y2"], b["y2"])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(0.0, a["x2"] - a["x1"]) * max(0.0, a["y2"] - a["y1"])
+    area_b = max(0.0, b["x2"] - b["x1"]) * max(0.0, b["y2"] - b["y1"])
+    union = area_a + area_b - inter
+    return inter / union if union > 0.0 else 0.0
+
+
+def suppress_debris_overlaps(
+    primary_dets: list[dict[str, Any]],
+    debris_dets: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Suppress conflicting debris boxes overlapping specific 4-class detections.
+
+    - Generic debris labels overlapping a 4-class item (IoU >= 0.50) are dropped.
+    - Any other debris box overlapping a higher-confidence 4-class item (IoU >= 0.65) is dropped.
+    - Separate non-overlapping objects are always preserved.
+    """
+    if not primary_dets or not debris_dets:
+        return debris_dets
+
+    kept: list[dict[str, Any]] = []
+    for deb in debris_dets:
+        is_generic = deb["class_name"] in GENERIC_DEBRIS_LABELS
+        suppressed = False
+        for pri in primary_dets:
+            iou = _box_iou(pri["bbox"], deb["bbox"])
+            if is_generic and iou >= GENERIC_SUPPRESS_IOU:
+                suppressed = True
+                break
+            if iou >= CONFLICT_SUPPRESS_IOU and pri["confidence"] >= deb["confidence"]:
+                suppressed = True
+                break
+        if not suppressed:
+            kept.append(deb)
+    return kept
+
+
 def _draw_detection(
     canvas: np.ndarray,
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
+    bbox: dict[str, float],
     label: str,
     color: tuple[int, int, int],
 ) -> None:
     """Draw a clean, legible bounding box and label pill onto the canvas."""
     h, w = canvas.shape[:2]
-    pt1 = (max(0, min(w - 1, int(round(x1)))), max(0, min(h - 1, int(round(y1)))))
-    pt2 = (max(0, min(w - 1, int(round(x2)))), max(0, min(h - 1, int(round(y2)))))
+    pt1 = (max(0, min(w - 1, int(round(bbox["x1"])))), max(0, min(h - 1, int(round(bbox["y1"])))))
+    pt2 = (max(0, min(w - 1, int(round(bbox["x2"])))), max(0, min(h - 1, int(round(bbox["y2"])))))
     thickness = max(2, int(round(min(h, w) / 320)))
     font_scale = max(0.45, min(0.85, min(h, w) / 900))
     text_thickness = max(1, thickness - 1)
@@ -122,26 +175,31 @@ def _draw_detection(
 
 
 class AquaSentinelDetector:
-    """Wraps the 4-class personal/human model and optional 19-class marine debris model."""
+    """Wraps the 4-class underwater, 19-class debris, and optional pretrained COCO webcam models."""
 
     def __init__(
         self,
         model_path: Path = MODEL_PATH,
         debris_model_path: Path = DEBRIS_MODEL_PATH,
+        coco_model_path: Path = COCO_MODEL_PATH,
         results_dir: Path = RESULTS_DIR,
         imgsz: int = DEFAULT_IMAGE_SIZE,
         debris_imgsz: int = DEBRIS_IMAGE_SIZE,
+        coco_imgsz: int = COCO_IMAGE_SIZE,
         enable_dual_model: bool = DUAL_MODEL_ENABLED,
     ) -> None:
         self.model_path = Path(model_path)
         self.debris_model_path = Path(debris_model_path)
+        self.coco_model_path = Path(coco_model_path)
         self.results_dir = Path(results_dir)
         self.imgsz = imgsz
         self.debris_imgsz = debris_imgsz
+        self.coco_imgsz = coco_imgsz
         self.enable_dual_model = enable_dual_model
         self.device: int | str = 0 if torch.cuda.is_available() else "cpu"
         self.model: YOLO | None = None
         self.debris_model: YOLO | None = None
+        self.coco_model: YOLO | None = None
         # Guard shared model.predict() calls when multiple requests run in worker threads.
         self._predict_lock = threading.Lock()
 
@@ -154,6 +212,10 @@ class AquaSentinelDetector:
     @property
     def has_debris_model(self) -> bool:
         return self.debris_model is not None
+
+    @property
+    def has_coco_model(self) -> bool:
+        return self.coco_model is not None
 
     @property
     def device_label(self) -> str:
@@ -170,8 +232,46 @@ class AquaSentinelDetector:
                     combined.append(name)
         return combined
 
+    @property
+    def available_modes(self) -> list[str]:
+        modes: list[str] = []
+        if self.model is not None and self.debris_model is not None:
+            modes.append("all")
+        if self.model is not None:
+            modes.append("items")
+        if self.debris_model is not None:
+            modes.append("debris")
+        if self.coco_model is not None:
+            modes.append("coco")
+        return modes
+
+    def models_info(self) -> dict[str, dict[str, Any]]:
+        return {
+            "items_4class": {
+                "name": self.model_path.name,
+                "loaded": self.model is not None,
+                "class_count": len(_names_list(self.model)),
+                "imgsz": self.imgsz,
+                "description": "AquaSentinel underwater 4-class model (phone, jewelry, glasses, human_body)",
+            },
+            "debris_19class": {
+                "name": self.debris_model_path.name,
+                "loaded": self.debris_model is not None,
+                "class_count": len(_names_list(self.debris_model)),
+                "imgsz": self.debris_imgsz,
+                "description": "Original AquaSentinel underwater 19-class marine debris model",
+            },
+            "webcam_coco": {
+                "name": self.coco_model_path.name,
+                "loaded": self.coco_model is not None,
+                "class_count": len(_names_list(self.coco_model)),
+                "imgsz": self.coco_imgsz,
+                "description": "General-purpose pretrained COCO YOLOv8n (not underwater-trained)",
+            },
+        }
+
     def load(self) -> None:
-        """Load the primary 4-class model and (if enabled and present) the 19-class debris model."""
+        """Load the primary 4-class, secondary 19-class debris, and optional COCO webcam models."""
         if not self.model_path.exists():
             raise FileNotFoundError(f"Model file not found: {self.model_path}")
         self.model = YOLO(str(self.model_path))
@@ -181,6 +281,11 @@ class AquaSentinelDetector:
         else:
             self.debris_model = None
 
+        if self.coco_model_path.exists():
+            self.coco_model = YOLO(str(self.coco_model_path))
+        else:
+            self.coco_model = None
+
     def _run_model(
         self,
         model: YOLO,
@@ -189,7 +294,6 @@ class AquaSentinelDetector:
         conf: float,
         id_offset: int,
         color_for_class,
-        annotated: np.ndarray,
     ) -> list[dict[str, Any]]:
         results = model.predict(
             source=image,
@@ -210,9 +314,6 @@ class AquaSentinelDetector:
                 class_name = str(result.names[raw_cls])
                 x1, y1, x2, y2 = (round(float(coord), 2) for coord in box.xyxy[0].tolist())
 
-                label = f"{class_name} {confidence * 100:.0f}%"
-                _draw_detection(annotated, x1, y1, x2, y2, label, color_for_class(raw_cls))
-
                 found.append(
                     {
                         "class_id": raw_cls + id_offset,
@@ -224,6 +325,7 @@ class AquaSentinelDetector:
                             "x2": x2,
                             "y2": y2,
                         },
+                        "_color": color_for_class(raw_cls),
                     }
                 )
         return found
@@ -239,9 +341,10 @@ class AquaSentinelDetector:
         """Run YOLOv8 detection on uploaded image bytes and save an annotated result.
 
         mode:
-          - "all": runs both 4-class and 19-class debris models (default, 23 classes)
-          - "items": runs only the 4-class model (phone, jewelry, glasses, human_body)
+          - "all": runs both 4-class and 19-class underwater models with overlap suppression
+          - "items": runs only the 4-class underwater model
           - "debris": runs only the 19-class marine debris model
+          - "coco": runs the general-purpose pretrained COCO YOLOv8n model (webcam demo)
         persist_file:
           - True: saves a uniquely named result JPEG (for uploads & history)
           - False: overwrites a single live_latest.jpg (prevents disk bloat during webcam detection)
@@ -250,41 +353,71 @@ class AquaSentinelDetector:
             raise ModelNotLoadedError("YOLOv8 model is not loaded.")
 
         selected_mode = mode if mode in ALLOWED_MODES else "all"
+        if selected_mode == "coco" and self.coco_model is None:
+            raise ModelNotLoadedError("COCO webcam model is not loaded.")
+
         image = decode_image(image_bytes)
         height, width = image.shape[:2]
         annotated = image.copy()
-        detections: list[dict[str, Any]] = []
         primary_count = len(_names_list(self.model))
+        kept_dets: list[dict[str, Any]] = []
 
         try:
             with self._predict_lock:
-                if selected_mode in {"all", "items"}:
-                    detections.extend(
-                        self._run_model(
+                if selected_mode == "coco":
+                    assert self.coco_model is not None
+                    kept_dets = self._run_model(
+                        model=self.coco_model,
+                        image=image,
+                        imgsz=self.coco_imgsz,
+                        conf=conf,
+                        id_offset=0,
+                        color_for_class=lambda _cid: COCO_BOX_COLOR,
+                    )
+                else:
+                    primary_dets: list[dict[str, Any]] = []
+                    debris_dets: list[dict[str, Any]] = []
+
+                    if selected_mode in {"all", "items"}:
+                        primary_dets = self._run_model(
                             model=self.model,
                             image=image,
                             imgsz=self.imgsz,
                             conf=conf,
                             id_offset=0,
                             color_for_class=lambda cid: PRIMARY_BOX_COLORS.get(cid, (0, 255, 100)),
-                            annotated=annotated,
                         )
-                    )
-                if selected_mode in {"all", "debris"} and self.debris_model is not None:
-                    detections.extend(
-                        self._run_model(
+                    if selected_mode in {"all", "debris"} and self.debris_model is not None:
+                        debris_dets = self._run_model(
                             model=self.debris_model,
                             image=image,
                             imgsz=self.debris_imgsz,
                             conf=conf,
                             id_offset=primary_count,
                             color_for_class=lambda _cid: DEBRIS_BOX_COLOR,
-                            annotated=annotated,
                         )
-                    )
+
+                    if selected_mode == "all":
+                        debris_dets = suppress_debris_overlaps(primary_dets, debris_dets)
+
+                    kept_dets = primary_dets + debris_dets
 
             # Highest confidence first so UI / history reads cleanly.
-            detections.sort(key=lambda d: d["confidence"], reverse=True)
+            kept_dets.sort(key=lambda d: d["confidence"], reverse=True)
+
+            # Draw only kept (non-suppressed) detections onto the annotated image.
+            detections: list[dict[str, Any]] = []
+            for det in kept_dets:
+                label = f"{det['class_name']} {det['confidence'] * 100:.0f}%"
+                _draw_detection(annotated, det["bbox"], label, det["_color"])
+                detections.append(
+                    {
+                        "class_id": det["class_id"],
+                        "class_name": det["class_name"],
+                        "confidence": det["confidence"],
+                        "bbox": det["bbox"],
+                    }
+                )
 
             output_filename = (
                 f"{sanitize_stem(filename)}_{uuid4().hex[:8]}_result.jpg"

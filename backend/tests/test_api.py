@@ -98,7 +98,7 @@ def test_detect_real_sample_image(client: TestClient, created_files: list[Path])
     assert data["filename"] == sample_path.name
     assert data["image_width"] > 0
     assert data["image_height"] > 0
-    assert data["confidence_threshold"] == 0.25
+    assert data["confidence_threshold"] == 0.5
     assert data["detection_count"] == len(data["detections"])
     assert data["annotated_image_url"].startswith("/results/")
 
@@ -399,3 +399,31 @@ def test_history_does_not_store_fake_rows_for_blank_image(
 def test_history_rejects_invalid_pagination(client: TestClient, query: str):
     response = client.get(f"/history?{query}")
     assert response.status_code == 422
+
+
+def test_health_reports_models_modes_and_default_confidence(client: TestClient):
+    data = client.get("/health").json()
+    assert data["default_confidence"] == 0.5
+    assert "all" in data["modes"]
+    assert "items" in data["modes"]
+    assert "debris" in data["modes"]
+    assert "coco" in data["modes"]
+    assert data["models"]["items_4class"]["loaded"] is True
+    assert data["models"]["debris_19class"]["loaded"] is True
+    assert data["models"]["webcam_coco"]["loaded"] is True
+
+
+def test_suppress_debris_overlaps_removes_conflicting_generic_box():
+    from detector import suppress_debris_overlaps
+
+    primary = [
+        {"class_name": "phone", "confidence": 0.81, "bbox": {"x1": 10.0, "y1": 10.0, "x2": 100.0, "y2": 100.0}}
+    ]
+    debris = [
+        # Overlapping generic box -> must be suppressed
+        {"class_name": "Plastic_Debris", "confidence": 0.76, "bbox": {"x1": 12.0, "y1": 12.0, "x2": 98.0, "y2": 98.0}},
+        # Separate genuine object -> must be preserved
+        {"class_name": "Bottle", "confidence": 0.65, "bbox": {"x1": 200.0, "y1": 200.0, "x2": 260.0, "y2": 320.0}},
+    ]
+    kept = suppress_debris_overlaps(primary, debris)
+    assert [d["class_name"] for d in kept] == ["Bottle"]

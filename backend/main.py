@@ -149,13 +149,16 @@ async def read_upload_in_chunks(file: UploadFile) -> bytes:
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 def health_check() -> HealthResponse:
-    """Check whether the backend is running and best.pt is loaded."""
+    """Check whether the backend is running and report all configured models and modes."""
     return HealthResponse(
         status="ok" if detector.is_loaded else "degraded",
         model_loaded=detector.is_loaded,
         model_name=detector.model_path.name,
         device=detector.device_label,
         classes=detector.class_names,
+        default_confidence=DEFAULT_CONFIDENCE,
+        modes=detector.available_modes,
+        models={k: v for k, v in detector.models_info().items()},
     )
 
 
@@ -190,8 +193,8 @@ async def detect_objects(
     ),
     mode: str = Query(
         default="all",
-        pattern="^(all|items|debris)$",
-        description="Which models to run: 'all' (23 classes), 'items' (4 classes), or 'debris' (19 classes).",
+        pattern="^(all|items|debris|coco)$",
+        description="Which models to run: 'all' (23 underwater), 'items' (4 underwater), 'debris' (19 underwater), or 'coco' (general-purpose pretrained webcam demo).",
     ),
     save_history: bool = Query(
         default=True,
