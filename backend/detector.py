@@ -15,8 +15,8 @@ from ultralytics import YOLO
 BASE_DIR = Path(__file__).resolve().parent
 # Original 19-class backup preserved untouched at backend/best.pt.
 BACKUP_MODEL_PATH = BASE_DIR / "best.pt"
-# Active default: trained 3-class YOLOv8n model (phone, jewelry, glasses).
-DEFAULT_MODEL_PATH = Path(r"A:\AquaSentinel_Training\runs\baseline_yolov8n\weights\best.pt")
+# Permanent default: trained 4-class YOLOv8n model (phone, jewelry, glasses, human_body).
+DEFAULT_MODEL_PATH = BASE_DIR / "models" / "best.pt"
 MODEL_PATH = Path(os.getenv("AQUASENTINEL_MODEL_PATH") or str(DEFAULT_MODEL_PATH))
 RESULTS_DIR = BASE_DIR / "results"
 
